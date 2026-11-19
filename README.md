@@ -137,6 +137,31 @@ The footer shows `GW 2/3` (up/total), `GW ?` after three failed polls, `GW !` wh
 and `GW …` while loading. The sidebar lists each upstream; `/gateway-status` opens a detail dialog with
 `last_error`. Configuration precedence: plugin `options` → environment → plugin storage (URL only) → default.
 
+## Web badge
+
+The OpenCode web UI cannot load plugins, so the browser badge is a plain script injected by nginx in
+front of the server. `web/gateway-status.js` is that script: it polls `/gateway-status`, which nginx
+proxies to `GET /status` and authenticates server-side, so the token never reaches the browser.
+
+```nginx
+location = /gateway-status {
+    proxy_pass http://127.0.0.1:8930/status;
+    include /etc/nginx/snippets/mcp-gateway-status.conf;   # proxy_set_header Authorization "Bearer …"
+    allow 192.168.101.0/24;
+    allow 127.0.0.1;
+    deny all;
+    add_header Cache-Control "no-store";
+}
+location = /gateway-status.js { alias /var/www/opencode-theme/gateway-status.js; }
+# in the HTML location: sub_filter '</head>' '…<script src="/gateway-status.js" defer></script></head>';
+```
+
+Deploy after editing: `sudo install -m 644 web/gateway-status.js /var/www/opencode-theme/`.
+
+It shows `GW ok` when no upstream is down, `GW n down` otherwise, and `GW ?` when the status endpoint
+is unreachable. Hover for one row per upstream: `●` session open, `○` idle (last call succeeded),
+`!` down/backing off, `?` never called since the gateway started.
+
 ## Security
 
 - Upstream credentials live in the config file or its environment; nothing is written back.

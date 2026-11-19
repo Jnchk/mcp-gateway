@@ -14,3 +14,5 @@ config.json
 
 # plugin build artifacts
 plugin/node_modules/
+.codegraph/
+.playwright-mcp/

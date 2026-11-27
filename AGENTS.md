@@ -18,6 +18,26 @@ cd plugin && npm test && npm run typecheck
 `go.mod` pins `go 1.26.4`; only dependency is `github.com/modelcontextprotocol/go-sdk`. CI runs
 `gofmt` → `vet` → `test -race`, plus the plugin's `npm test` and `tsc`.
 
+## Deployment
+
+`deploy/mcp-gateway.service` and `deploy/env.example` are the config that runs on this box.
+
+```bash
+install -Dm644 deploy/mcp-gateway.service ~/.config/systemd/user/mcp-gateway.service
+install -Dm600 deploy/env.example ~/.config/mcp-gateway/env    # then fill the two tokens
+go install ./cmd/mcp-gateway                                    # -> ~/02test/06go/bin
+systemctl --user daemon-reload && systemctl --user enable --now mcp-gateway
+journalctl --user -u mcp-gateway -f
+```
+
+- `~/.config/mcp-gateway/config.json` is never committed; it is the only place upstream URLs and
+  allow lists live. `config.example.json` is the tracked template.
+- `${NAME}` in config.json comes from the environment, and an unset name fails startup *with the
+  name in the error*. Secrets belong in `~/.config/mcp-gateway/env`, not in the JSON.
+- A `go install` does not touch the running process: `systemctl --user restart mcp-gateway` does.
+- The unit sets `ProtectHome=read-only`; anything the gateway must write has to sit outside `%h`
+  or be granted with `ReadWritePaths=`.
+
 ## MCP rules that are easy to break
 
 - **stdout is the JSON-RPC wire under `--stdio`.** Logs go to stderr through `slog`; never print to stdout.

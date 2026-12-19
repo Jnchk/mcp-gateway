@@ -1,0 +1,12 @@
+[package]
+name = "mcp-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mcp-gateway"
+path = "src/main.rs"
+
+[dependencies]
+gateway-core = { path = "../gateway-core" }

@@ -1,0 +1,10 @@
+[package]
+name = "gateway-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "x11", "default_fonts"] }
+gateway-api = { path = "../gateway-api" }
+serde_json.workspace = true

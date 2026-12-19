@@ -523,8 +523,12 @@ func (r *Registry) sweep() {
 	}
 	r.mu.RUnlock()
 	for _, e := range entries {
+		idle := r.opts.IdleTimeout
+		if d := e.cfg.IdleTimeout.Value(); d > 0 {
+			idle = d
+		}
 		e.mu.Lock()
-		if e.sess != nil && e.inflight == 0 && now.Sub(e.lastUsed) >= r.opts.IdleTimeout {
+		if e.sess != nil && e.inflight == 0 && now.Sub(e.lastUsed) >= idle {
 			s := e.sess
 			e.sess = nil
 			e.mu.Unlock()

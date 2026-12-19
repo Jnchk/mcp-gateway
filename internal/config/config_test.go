@@ -144,6 +144,20 @@ func TestUploadURLDerivation(t *testing.T) {
 	}
 }
 
+func TestPerUpstreamIdleTimeout(t *testing.T) {
+	c, err := Load(write(t, `{"servers":{"a":{"transport":"http","url":"http://h","idle_timeout":"10m"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Servers["a"].IdleTimeout.Value(); got != 10*time.Minute {
+		t.Fatalf("idle_timeout = %v, want 10m", got)
+	}
+	_, err = Load(write(t, `{"servers":{"a":{"transport":"http","url":"http://h","idle_timeout":"-1s"}}}`))
+	if err == nil || !strings.Contains(err.Error(), "idle_timeout") {
+		t.Fatalf("negative idle_timeout err = %v", err)
+	}
+}
+
 func TestManagementConfig(t *testing.T) {
 	t.Setenv("TEST_ADMIN", "admin-secret")
 	t.Setenv("TEST_MGMT_PORT", "8931")

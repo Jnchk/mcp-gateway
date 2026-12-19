@@ -32,15 +32,16 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 func (d Duration) Value() time.Duration { return time.Duration(d) }
 
 type Upstream struct {
-	Transport string            `json:"transport"`
-	URL       string            `json:"url,omitempty"`
-	UploadURL string            `json:"upload_url,omitempty"`
-	Headers   map[string]string `json:"headers,omitempty"`
-	Command   []string          `json:"command,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	CWD       string            `json:"cwd,omitempty"`
-	Allow     []string          `json:"allow,omitempty"`
-	Deny      []string          `json:"deny,omitempty"`
+	Transport   string            `json:"transport"`
+	URL         string            `json:"url,omitempty"`
+	UploadURL   string            `json:"upload_url,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	Command     []string          `json:"command,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	CWD         string            `json:"cwd,omitempty"`
+	Allow       []string          `json:"allow,omitempty"`
+	Deny        []string          `json:"deny,omitempty"`
+	IdleTimeout Duration          `json:"idle_timeout,omitempty"` // optional override of the global idle timeout
 
 	// UploadRequiresAny names the tools whose permission makes staging useful
 	// for this upstream. nil means the default (create_issue/update_issue);
@@ -186,6 +187,9 @@ func (c *Config) Validate() error {
 	for name, s := range c.Servers {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("server name is empty")
+		}
+		if s.IdleTimeout < 0 {
+			return fmt.Errorf("server %q: idle_timeout must not be negative", name)
 		}
 		switch s.Transport {
 		case "http":

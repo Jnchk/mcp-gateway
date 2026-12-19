@@ -248,6 +248,46 @@ func (b *blockingListSession) ListTools(ctx context.Context, _ *mcp.ListToolsPar
 	return nil, ctx.Err()
 }
 
+func TestIdleSweepPerUpstreamOverride(t *testing.T) {
+	var mu sync.Mutex
+	sessions := map[string]*fakeSession{}
+	cfg := &config.Config{Servers: map[string]config.Upstream{
+		"short": {Transport: "http", URL: "http://h/mcp"},
+		"long":  {Transport: "http", URL: "http://h/mcp", IdleTimeout: config.Duration(time.Minute)},
+	}}
+	reg := New(cfg, Options{
+		Dial: func(_ context.Context, name string, _ config.Upstream) (Session, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			s := &fakeSession{}
+			sessions[name] = s
+			return s, nil
+		},
+		IdleTimeout:    20 * time.Millisecond,
+		SweepInterval:  5 * time.Millisecond,
+		ConnectTimeout: time.Second,
+		CallTimeout:    time.Second,
+		SchemaTTL:      time.Minute,
+	})
+	reg.Start()
+	defer reg.Close()
+	for _, name := range []string{"short", "long"} {
+		if _, err := reg.Call(context.Background(), name, "x", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(time.Second)
+	for !sessions["short"].closed.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("short upstream session was never closed")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if sessions["long"].closed.Load() {
+		t.Fatal("long upstream session closed at the global timeout")
+	}
+}
+
 func TestUpdateReconcilesUpstreams(t *testing.T) {
 	var mu sync.Mutex
 	dials := map[string]int{}

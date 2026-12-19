@@ -1,7 +1,7 @@
 # AGENTS.md
 
-MCP gateway (Go) fronting several upstream MCP servers. Design: `docs/00_basic_design.md`; TUI plugin:
-`docs/01_tui_design.md`; management API & hot reload: `docs/02_management_api.md`. Usage: `README.md`.
+MCP gateway (Go) fronting several upstream MCP servers. Design: `docs/00_basic_design.md`;
+management API & hot reload: `docs/02_management_api.md`. Usage: `README.md`.
 
 ## Commands
 
@@ -10,13 +10,12 @@ go build ./... && go test ./... && go vet ./... && gofmt -w .
 
 go test ./internal/gateway -run TestCatalogBudget -v     # token-budget guard
 go test ./internal/registry -run TestConcurrent -v      # single-flight
-cd plugin && npm test && npm run typecheck
 
 ./scripts/functional.sh /path/to/redmine-mcp.env     # live, needs the upstream service
 ```
 
 `go.mod` pins `go 1.26.4`; only dependency is `github.com/modelcontextprotocol/go-sdk`. CI runs
-`gofmt` → `vet` → `test -race`, plus the plugin's `npm test` and `tsc`.
+`gofmt` → `vet` → `test -race`.
 
 ## Deployment
 
@@ -54,7 +53,7 @@ journalctl --user -u mcp-gateway -f
 
 - At most one session per upstream; `dialMu` serialises connects so concurrent calls share one attempt.
 - `inflight` counts callers holding a session; the sweeper only closes when it is zero. Do not close a
-  session outside that check.
+  session outside that check. A per-upstream `idle_timeout` overrides the global one.
 - Any error from `CallTool` is a transport error (tool errors come back as `IsError`), so it drops the
   session and arms the 5s→60s backoff.
 - `deny` is checked in `call_tool` before `registry.Call`, so a denied tool never opens a connection.
@@ -76,17 +75,10 @@ journalctl --user -u mcp-gateway -f
 - Unknown JSON fields are rejected on purpose — a typo should fail at startup, not silently disable a
   timeout.
 
-## Plugin
+## Rust workspace (planned)
 
-- Pure logic lives in `src/status.ts`, `src/config.ts`, `src/poller.ts` and is tested with
-  `node --test`; `src/tui.tsx` only wires slots/signals to it. Keep it that way so tests stay runnable
-  without OpenCode.
-- The token comes from cli.json plugin `options` (primary) or `MCP_GATEWAY_STATUS_TOKEN` (fallback). Never
-  put it in plugin storage, logs, or a rendered string.
-- The plugin talks to `GET /status`, never to MCP tools.
-- Local loading in `cli.json` accepts absolute paths or `file:///…`; this is verified, not inferred.
-- `~/.config/opencode.plugins/mcp-gateway-status/` is an installed **copy**; refresh it after plugin
-  changes with `cp plugin/package.json plugin/src/*.{ts,tsx,d.ts} …/src/` (or recopy the tree).
+- `rust/` is the Cargo workspace shared with the Rust GUI. The Rust gateway lives on the
+  `mcp-gateway-rs` branch and implements the same `docs/02_management_api.md` contract.
 
 ## Tests
 

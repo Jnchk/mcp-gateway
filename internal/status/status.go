@@ -1,4 +1,4 @@
-// Package status serves the read-only health document consumed by the TUI plugin.
+// Package status serves the read-only health document consumed by the management plane and legacy /status.
 package status
 
 import (

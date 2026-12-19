@@ -6,7 +6,7 @@
 | Purpose | One MCP server in front of N upstream MCP servers |
 | Language | Go **1.26.4**, MCP SDK `github.com/modelcontextprotocol/go-sdk` **v1.8.0** |
 | Transports | stdio and Streamable HTTP (same as `redmine-mcp`) |
-| UI | OpenCode TUI plugin (TypeScript, `@opencode/plugin/tui`) |
+| Management/UI | `docs/02_management_api.md` + future Rust GUI (egui) |
 | Relation | Sibling project to `redmine-mcp`; shares its config/transport patterns |
 
 ---
@@ -31,7 +31,7 @@ actually used.
 1. One MCP server whose own catalog is tiny (target < 1.5 KB for all of its tools).
 2. Lazy upstream connections: connect on first use, disconnect after an idle timeout.
 3. Full fidelity for tool calls: arguments and results pass through untouched.
-4. Per-upstream status visible to the agent (a tool) and to the human (a TUI panel).
+4. Per-upstream status visible to the agent (a tool) and to humans (management API / future GUI).
 5. Per-upstream allow/deny enforced by the gateway, replacing the client-side permissions that a
    gateway makes impossible.
 
@@ -41,7 +41,8 @@ actually used.
   Only `tools/list` and `tools/call` are forwarded.
 - Cross-server transactions, retries of write calls, or query fan-out.
 - Being a security boundary between upstreams: one process holds all upstream credentials.
-- Hot reload of upstream config; changing it requires a restart.
+- Hot reload of listener/auth/timeout settings; only `servers` hot-reloads (changes elsewhere set
+  `restart_required`, see `docs/02_management_api.md`).
 - Replacing the upstream servers. They keep running exactly as today.
 
 ---
@@ -49,12 +50,12 @@ actually used.
 ## 2. Architecture
 
 ```
-cmd/mcp-gateway/main.go        config, MCP server, HTTP/stdio, /status endpoint
+cmd/mcp-gateway/main.go        config, MCP server, HTTP/stdio, business + management listeners
 internal/config/               JSON config, ${ENV} expansion, validation
-internal/registry/             upstream table, connections, single-flight, idle close
+internal/registry/             upstream table, connections, single-flight, idle close, hot Update
 internal/gateway/              the three tools; schema cache; result passthrough
-internal/status/               status snapshot + HTTP handler
-plugin/                        OpenCode TUI plugin (TypeScript, separate package)
+internal/status/               status snapshot + legacy HTTP handler
+internal/mgmt/                 hot-reloaded config, management API v1, SSE events
 docs/00_basic_design.md        this file
 ```
 
@@ -64,7 +65,8 @@ Boundaries:
 - `internal/gateway` translates MCP requests into registry calls; it is the only package that
   imports `mcp`.
 - `internal/status` is read-only over the registry snapshot and imports neither MCP nor tools.
-- The plugin talks to `GET /status` over HTTP; it never speaks MCP.
+- `internal/mgmt` owns the raw config, watches/caches it, and serves `/api/v1/*` on the management
+  listener; see `docs/02_management_api.md`.
 
 The gateway is a **normal MCP server** from OpenCode's perspective. It is configured once, next to
 the existing servers, and the upstreams disappear from `opencode` config entirely.
@@ -222,8 +224,8 @@ Guarantees:
 
 ## 6. Status HTTP endpoint
 
-Same listener as MCP, separate path, separate read-only bearer token (the TUI plugin needs one and
-must not be given the MCP token).
+Legacy read-only endpoint on the business listener with `status_token`. The management plane on its
+own listener supersedes it for the GUI (`/api/v1/status`, `docs/02_management_api.md`).
 
 ```
 GET /status
@@ -253,26 +255,12 @@ Authorization: Bearer <status_token>
 
 ---
 
-## 7. TUI plugin
+## 7. Management plane and GUI
 
-A small package, `plugin/`, exporting `./tui`. It renders upstream status; it never calls tools.
-
-| Slot | Content |
-|---|---|
-| `home.footer.status` | `GW 3/4` — up/total, one token wide |
-| `sidebar.content` | one line per upstream: `● redmine 9 tools 12ms`, `○ reviewboard down` |
-
-- Implemented with `context.ui.slot({ append: "home.footer.status", render })` and the
-  `sidebar.content` slot, both documented for V2 TUI plugins.
-- Polls `/status` every 5s with a 2s timeout, using `context.storage.store` for the URL and token.
-  After three consecutive failures it shows `GW ?` and keeps the last data greyed out.
-- `/gateway-status` command opens a dialog with the full table plus `last_error` text.
-- Colors come from `context.theme`, never hard-coded.
-- No token ever rendered, logged, or stored in the session transcript.
-- Loading: package installed under `~/.config/opencode/plugins/` and listed in `cli.json`
-  `plugins`; the executable path/URL is configured through plugin options.
-  **Open question:** confirm whether `cli.json` accepts a local path entry or requires a package
-  name; verify before writing the loader instructions.
+The TUI plugin and web badge were removed. The management listener serves `/api/v1/*` on a separate
+port with a separate `management.token`: status, config/upstreams CRUD, probe, manual reload and SSE
+events. The intended GUI is a Rust/egui application using the shared `rust/gateway-api` crate. The
+full HTTP/SSE contract is `docs/02_management_api.md`.
 
 ---
 
@@ -280,8 +268,10 @@ A small package, `plugin/`, exporting `./tui`. It renders upstream status; it ne
 
 - Upstream credentials live only in the config file (600) or its environment; `${VAR}` is resolved
   at startup and never written back.
-- Two tokens: `token` for MCP, `status_token` for `/status`. Both compared in constant time.
-- `/status` never includes URLs with credentials, headers, or tool arguments.
+- Three tokens: `token` for MCP, `status_token` for legacy `/status`, and `management.token` for
+  the management listener. All compared in constant time.
+- Status endpoints never include expanded credentials; the raw config API keeps `${ENV}`
+  placeholders. Tool arguments are not logged at info level.
 - `list_tools(full)` returns upstream schemas, which are public API surface; `call_tool` never logs
   `arguments` at info level (debug only, and then redacted by key name matching
   `token|key|secret|password|authorization`).
@@ -318,7 +308,7 @@ The gateway's own result sizes are the upstream's; no extra formatting is added 
 | Upstream hangs | `call_timeout` cancels the call; the session is closed and re-created on next use |
 | stdio child dies | Session close is detected; next call reconnects (subject to backoff) |
 | Bad config entry | Startup fails with the field path, before any listener binds |
-| `/status` unreachable | Plugin degrades to `GW ?`; MCP traffic unaffected |
+| Management API unreachable | GUI degrades; MCP traffic unaffected |
 | Huge upstream result | Truncated at 256 KiB with a visible marker |
 | Unknown tool name | `call_tool` returns the upstream's error unchanged, prefixed |
 
@@ -336,8 +326,8 @@ The gateway's own result sizes are the upstream's; no extra formatting is added 
 - **Status**: JSON shape, token required, no secrets in errors.
 - **Catalog budget**: assert `tools/list` JSON < 1,536 bytes (the regression that protects the
   whole point of the project).
-- **Plugin**: pure formatting/polling functions unit-tested; rendering verified manually against a
-  live gateway (no snapshot harness worth building for two slots).
+- **Management plane**: auth separation, hot reload/diff semantics, validation failures, file
+  watcher, CRUD/reload/probe, If-Match conflicts, SSE events (`internal/mgmt`).
 
 ---
 
@@ -345,7 +335,7 @@ The gateway's own result sizes are the upstream's; no extra formatting is added 
 
 1. **M1** — config, registry, three tools, stdio + HTTP transports. Gateway usable against
    `redmine` and `redmine-sh`; measure the catalog and the first real savings.
-2. **M2** — `GET /status`, TUI plugin, `/gateway-status` dialog.
+2. **M2** — management listener/API, config hot reload + SSE, future Rust GUI.
 3. **M3 (optional)** — `mirror: true` per server for hot upstreams; progress forwarding; resource
    passthrough. Only if M1/M2 measurements ask for it.
 
@@ -366,11 +356,7 @@ Do not deploy the gateway if any of these hold:
 
 ## 14. Open questions
 
-1. ~~Local TUI plugin loading~~ — resolved: OpenCode 2.3.0 accepts an absolute path in `cli.json`,
-   verified by loading the plugin in a standalone TUI.
-2. Whether `list_tools(full)` should include upstream annotations (`readOnlyHint`), which would let
+1. Whether `list_tools(full)` should include upstream annotations (`readOnlyHint`), which would let
    the model avoid write tools without guessing from names.
-3. Whether idle-closing `stdio` upstreams is worth it for a binary that starts in 50 ms — measure
-   spawn cost before adding complexity.
-4. Distribution of `status_token` to the plugin: environment substitution versus a plugin-local
-   settings file.
+2. Whether idle-closing `stdio` upstreams is worth it for a binary that starts in 50 ms — measure
+   spawn cost before adding complexity (per-upstream `idle_timeout` covers browser-like upstreams).

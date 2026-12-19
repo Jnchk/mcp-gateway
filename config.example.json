@@ -27,7 +27,8 @@
       "transport": "stdio",
       "command": ["/usr/local/bin/reviewboard-mcp"],
       "env": { "REVIEWBOARD_TOKEN": "${RB_TOKEN}" },
-      "cwd": "/path/to/reviewboard-mcp"
+      "cwd": "/path/to/reviewboard-mcp",
+      "idle_timeout": "10m"
     }
   }
 }

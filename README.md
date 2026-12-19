@@ -1,10 +1,10 @@
 # mcp-gateway
 
 One MCP server in front of several upstream MCP servers. It keeps its own tool catalog tiny (3 tools),
-connects to an upstream only when that upstream is used, and exposes upstream health to both the agent
-and an OpenCode TUI badge.
+connects to an upstream only when that upstream is used, and exposes upstream health to the agent and a
+separate management API/event stream for a GUI.
 
-Design: [`docs/00_basic_design.md`](docs/00_basic_design.md) · TUI plugin: [`docs/01_tui_design.md`](docs/01_tui_design.md)
+Design: [`docs/00_basic_design.md`](docs/00_basic_design.md) · Management API: [`docs/02_management_api.md`](docs/02_management_api.md)
 
 ## Why
 
@@ -22,11 +22,6 @@ go vet ./...
 gofmt -w .
 
 go test ./internal/gateway -run TestCatalogBudget -v   # the token-budget guard
-
-cd plugin
-npm install
-npm test                     # node --test, pure modules
-npm run typecheck            # tsc --noEmit against @opencode/plugin 2.3.0
 ```
 
 Live test against a running `redmine-mcp` (not part of CI):
@@ -54,7 +49,7 @@ Copy [`config.example.json`](config.example.json) to `~/.config/mcp-gateway/conf
 | `call_timeout` | per-tool-call deadline (default `120s`) |
 | `schema_ttl` | tool-catalog cache lifetime (default `5m`) |
 | `max_upload` | cap for `POST /upload/<server>` (default 25 MiB) |
-| `servers.<name>` | `http` (`url`, `headers`, optional `upload_url`) or `stdio` (`command`, `env`, `cwd`) |
+| `servers.<name>` | `http` (`url`, `headers`, optional `upload_url`) or `stdio` (`command`, `env`, `cwd`); optional per-upstream `idle_timeout` overrides the global value |
 | `allow` / `deny` | tool name lists (`*` supported); `deny` wins and is checked before connecting |
 | `upload_requires_any` | tools whose permission enables `/upload/<server>`; default `["create_issue","update_issue"]`, use `["write"]` for obsitrace, `[]` disables |
 | `management.listen` / `management.token` | separate management listener for `/api/v1/*` + SSE; disabled when `listen` is empty; `token` is required when enabled |
@@ -118,64 +113,12 @@ client config, `~/.config/mcp-gateway/client.json` (`url` + gateway `token` only
 never needs the gateway's `config.json`. Upstream-specific skills (Redmine attachments, Obsidian
 document bodies) reference it.
 
-## TUI plugin
-
-`plugin/` renders upstream health in OpenCode 2.x. Local paths are valid in `cli.json`
-(documented: `"/abs/path"` or `"file:///abs/path"`):
-
-```json
-{
-  "plugins": [
-    {
-      "package": "/home/jinchk/.config/opencode.plugins/mcp-gateway-status",
-      "options": {
-        "url": "http://127.0.0.1:8930",
-        "token": "<status_token>",
-        "intervalMs": 5000
-      }
-    }
-  ]
-}
-```
-
-The token lives in `cli.json` (mode 600), not in the environment. Environment variables
-(`MCP_GATEWAY_STATUS_URL`, `MCP_GATEWAY_STATUS_TOKEN`, `MCP_GATEWAY_STATUS_INTERVAL`) still work as a
-fallback and are useful for a one-off test.
-
-The footer shows `GW 2/3` (up/total), `GW ?` after three failed polls, `GW !` when the token is missing
-and `GW …` while loading. The sidebar lists each upstream; `/gateway-status` opens a detail dialog with
-`last_error`. Configuration precedence: plugin `options` → environment → plugin storage (URL only) → default.
-
-## Web badge
-
-The OpenCode web UI cannot load plugins, so the browser badge is a plain script injected by nginx in
-front of the server. `web/gateway-status.js` is that script: it polls `/gateway-status`, which nginx
-proxies to `GET /status` and authenticates server-side, so the token never reaches the browser.
-
-```nginx
-location = /gateway-status {
-    proxy_pass http://127.0.0.1:8930/status;
-    include /etc/nginx/snippets/mcp-gateway-status.conf;   # proxy_set_header Authorization "Bearer …"
-    allow 192.168.101.0/24;
-    allow 127.0.0.1;
-    deny all;
-    add_header Cache-Control "no-store";
-}
-location = /gateway-status.js { alias /var/www/opencode-theme/gateway-status.js; }
-# in the HTML location: sub_filter '</head>' '…<script src="/gateway-status.js" defer></script></head>';
-```
-
-Deploy after editing: `sudo install -m 644 web/gateway-status.js /var/www/opencode-theme/`.
-
-It shows `GW ok` when no upstream is down, `GW n down` otherwise, and `GW ?` when the status endpoint
-is unreachable. Hover for one row per upstream: `●` session open, `○` idle (last call succeeded),
-`!` down/backing off, `?` never called since the gateway started.
-
 ## Security
 
 - Upstream credentials live in the config file or its environment; nothing is written back.
-- Two tokens: `token` for MCP, `status_token` for `/status` (health is internal).
-- `/status` never includes credentials; tool arguments are not logged at info level.
+- Three tokens: `token` for MCP, `status_token` for legacy `/status`, and a separate
+  `management.token` for the management API listener.
+- Status endpoints never include expanded credentials; tool arguments are not logged at info level.
 - A gateway makes client-side per-tool permissions impossible (there is only `gateway_call_tool`), so
   put the policy in `allow`/`deny` and keep upstream servers' own read-only modes on.
 

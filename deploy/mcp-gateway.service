@@ -8,8 +8,9 @@ Wants=network-online.target
 Type=simple
 # Optional: supplies the ${NAME} values referenced by config.json.
 EnvironmentFile=-%h/.config/mcp-gateway/env
-# %h/workspace/go/bin is this machine's `go install` prefix; adjust if yours differs.
-ExecStart=%h/workspace/go/bin/mcp-gateway --config %h/.config/mcp-gateway/config.json
+# Built to ~/.me/bin/mcp-gateway; adjust if your install path differs.
+WorkingDirectory=%h
+ExecStart=%h/.me/bin/mcp-gateway --config %h/.config/mcp-gateway/config.json
 Restart=on-failure
 RestartSec=5s
 
@@ -17,6 +18,8 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
+# stdio upstreams such as tokensave keep state in ~/.tokensave and write project indexes.
+ReadWritePaths=%h/.tokensave %h/workspace
 
 [Install]
 WantedBy=default.target

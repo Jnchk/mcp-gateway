@@ -25,7 +25,7 @@ cd plugin && npm test && npm run typecheck
 ```bash
 install -Dm644 deploy/mcp-gateway.service ~/.config/systemd/user/mcp-gateway.service
 install -Dm600 deploy/env.example ~/.config/mcp-gateway/env    # then fill the two tokens
-go install ./cmd/mcp-gateway                                    # -> ~/workspace/go/bin
+go build -trimpath -o ~/.me/bin/mcp-gateway ./cmd/mcp-gateway
 systemctl --user daemon-reload && systemctl --user enable --now mcp-gateway
 journalctl --user -u mcp-gateway -f
 ```
@@ -34,7 +34,7 @@ journalctl --user -u mcp-gateway -f
   allow lists live. `config.example.json` is the tracked template.
 - `${NAME}` in config.json comes from the environment, and an unset name fails startup *with the
   name in the error*. Secrets belong in `~/.config/mcp-gateway/env`, not in the JSON.
-- A `go install` does not touch the running process: `systemctl --user restart mcp-gateway` does.
+- Rebuilding the binary does not touch the running process: `systemctl --user restart mcp-gateway` does.
 - The unit sets `ProtectHome=read-only`; anything the gateway must write has to sit outside `%h`
   or be granted with `ReadWritePaths=`.
 

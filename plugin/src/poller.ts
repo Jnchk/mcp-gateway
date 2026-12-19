@@ -52,9 +52,11 @@ export function createPoller(o: PollerOptions): Poller {
       o.onSnapshot(snapshot)
       schedule(o.intervalMs)
     } catch (err) {
-      failures++
-      o.onFailure(describeError(err), failures)
-      schedule(nextDelay(o.intervalMs, failures))
+      if (!stopped) {
+        failures++
+        o.onFailure(describeError(err), failures)
+        schedule(nextDelay(o.intervalMs, failures))
+      }
     } finally {
       clearTimeout(timeout)
       inflight = false

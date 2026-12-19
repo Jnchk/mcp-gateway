@@ -111,6 +111,23 @@ test("failures reset after a success", async () => {
   assert.equal(c.snapshots.length, 1)
 })
 
+test("stop during an in-flight poll does not report a failure", async () => {
+  const c = collector()
+  const poller = createPoller({
+    ...c.opts,
+    fetchImpl: ((_url: string, init: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(new Error("aborted")))
+      })) as unknown as typeof fetch,
+  })
+  const pending = poller.refresh()
+  poller.stop()
+  await pending
+  assert.equal(c.failures.length, 0)
+  assert.equal(c.snapshots.length, 0)
+  assert.equal(poller.failures(), 0)
+})
+
 test("stop halts scheduled polls", async () => {
   const c = collector()
   let calls = 0

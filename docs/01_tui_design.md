@@ -192,7 +192,7 @@ Notes:
 
 | Condition | Footer | Sidebar | Dialog |
 |---|---|---|---|
-| No token configured | `GW !` | `set MCP_GATEWAY_STATUS_TOKEN` | same + env var name |
+| No token configured | `GW !` | `set plugins[].options.token in cli.json` | same + env fallback name |
 | First load in flight | `GW …` | `loading` | — |
 | 1–2 failed polls, last snapshot exists | `GW 2/3` dimmed | rows dimmed, right side `stale` | `updated 22s ago` |
 | ≥3 failed polls / no snapshot | `GW ?` | `gateway unreachable` | full error text, `Retry` action |
@@ -241,8 +241,8 @@ and the plugin must expose `./tui` through `package.json` `exports`:
 
 A real standalone TUI was launched with the plugin and rendered `GW !` (no token) and `GW 0/1` (live
 gateway), confirming load, poll, parse and render. `cli.json` also accepts the object form
-`{ "package": "…", "options": { … } }`; this plugin keeps its URL and token in the environment instead,
-so options stay unused.
+`{ "package": "…", "options": { "url", "token", "intervalMs" } }`; those options are the primary
+configuration and the environment variables remain the fallback.
 
 Security: the token lives in `cli.json` plugin options (mode 600) or the environment — never in
 `context.storage` (durable and visible in the UI) and never in a rendered string or log line. If

@@ -1,6 +1,6 @@
 [Unit]
 Description=MCP gateway (Streamable HTTP)
-Documentation=file:/home/jinchk/jinchk/mcp-gateway/README.md
+Documentation=file:/home/jinchk/workspace/mcp-gateway/README.md
 After=network-online.target
 Wants=network-online.target
 
@@ -8,8 +8,8 @@ Wants=network-online.target
 Type=simple
 # Optional: supplies the ${NAME} values referenced by config.json.
 EnvironmentFile=-%h/.config/mcp-gateway/env
-# %h/02test/06go/bin is this machine's `go install` prefix; adjust if yours differs.
-ExecStart=%h/02test/06go/bin/mcp-gateway --config %h/.config/mcp-gateway/config.json
+# %h/workspace/go/bin is this machine's `go install` prefix; adjust if yours differs.
+ExecStart=%h/workspace/go/bin/mcp-gateway --config %h/.config/mcp-gateway/config.json
 Restart=on-failure
 RestartSec=5s
 

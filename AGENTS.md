@@ -25,7 +25,7 @@ cd plugin && npm test && npm run typecheck
 ```bash
 install -Dm644 deploy/mcp-gateway.service ~/.config/systemd/user/mcp-gateway.service
 install -Dm600 deploy/env.example ~/.config/mcp-gateway/env    # then fill the two tokens
-go install ./cmd/mcp-gateway                                    # -> ~/02test/06go/bin
+go install ./cmd/mcp-gateway                                    # -> ~/workspace/go/bin
 systemctl --user daemon-reload && systemctl --user enable --now mcp-gateway
 journalctl --user -u mcp-gateway -f
 ```

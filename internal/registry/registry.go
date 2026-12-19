@@ -185,9 +185,11 @@ func (r *Registry) Tools(ctx context.Context, name string) ([]*mcp.Tool, error) 
 
 	var tools []*mcp.Tool
 	err = r.withSession(ctx, e, func(s Session) error {
+		lctx, cancel := context.WithTimeout(ctx, r.opts.CallTimeout)
+		defer cancel()
 		cursor := ""
 		for page := 0; page < 20; page++ {
-			res, err := s.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
+			res, err := s.ListTools(lctx, &mcp.ListToolsParams{Cursor: cursor})
 			if err != nil {
 				return err
 			}

@@ -104,7 +104,7 @@ export default Plugin.define({
           </For>
           <Show when={snap() === null}>
             <text fg={baseColor()}>
-              {configError !== "" ? configError : cfg.token === "" ? "set MCP_GATEWAY_STATUS_TOKEN" : "loading gateway status"}
+              {configError !== "" ? configError : cfg.token === "" ? "set plugins[].options.token in cli.json" : "loading gateway status"}
             </text>
           </Show>
         </box>
@@ -133,7 +133,7 @@ export default Plugin.define({
           <text fg={toneColor("error")}>{configError}</text>
         </Show>
         <Show when={cfg.token === "" && configError === ""}>
-          <text fg={toneColor("error")}>export MCP_GATEWAY_STATUS_TOKEN to start polling</text>
+          <text fg={toneColor("error")}>set plugins[].options.token in cli.json (or export MCP_GATEWAY_STATUS_TOKEN)</text>
         </Show>
         <text fg={toneColor("muted")}>esc closes · /gateway-status reopens</text>
       </box>

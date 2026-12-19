@@ -208,6 +208,7 @@ func (c *Config) expandEnv() error {
 	c.StatusToken = expand(c.StatusToken)
 	for name, s := range c.Servers {
 		s.URL = expand(s.URL)
+		s.UploadURL = expand(s.UploadURL)
 		s.CWD = expand(s.CWD)
 		for i := range s.Command {
 			s.Command[i] = expand(s.Command[i])

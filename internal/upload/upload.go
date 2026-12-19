@@ -3,6 +3,7 @@
 package upload
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"io"
 	"net/http"
@@ -72,8 +73,15 @@ func Handler(reg *registry.Registry, token string, maxBytes int64) http.Handler 
 			return
 		}
 
-		target := upstream.UploadURL + "?filename=" + url.QueryEscape(filename)
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target, strings.NewReader(string(body)))
+		target, err := url.Parse(upstream.UploadURL)
+		if err != nil {
+			http.Error(w, "invalid upstream upload_url: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		q := target.Query()
+		q.Set("filename", filename)
+		target.RawQuery = q.Encode()
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.String(), bytes.NewReader(body))
 		if err != nil {
 			http.Error(w, "building upstream request: "+err.Error(), http.StatusInternalServerError)
 			return

@@ -102,8 +102,8 @@ upstream stays `unknown` until something calls it.
   Enough for the model to pick a tool without loading every schema.
 - `full: true`: the upstream's `inputSchema` verbatim, for the tools matching `q` or all of them.
   This is the only place an upstream's 2.4 KB schema is paid, and only when that server is used.
-- The index is cached per upstream for `schema_ttl` (default 5m), invalidated on
-  `notifications/tools/list_changed`.
+- The index is cached per upstream for `schema_ttl` (default 5m); the cache expires after the TTL
+  (list_changed notifications are not subscribed to).
 
 ### `call_tool`
 
@@ -111,8 +111,9 @@ upstream stays `unknown` until something calls it.
 { "server": "redmine", "tool": "search_issues", "arguments": { "project": "web", "limit": 5 } }
 ```
 
-- `arguments` is passed through as `json.RawMessage`, never re-typed by the gateway. A struct with
-  a fixed shape would break every upstream schema we have not seen.
+- `arguments` is accepted as a JSON object (`map[string]any`) and forwarded unchanged; the gateway
+  does not mirror or re-type upstream schemas. (Known limitation: integers above 2^53 may lose
+  precision through `float64`.)
 - The upstream's `CallToolResult.Content` is returned as the gateway's own content. Text stays
   text; images and embedded resources are forwarded as-is.
 - `IsError` from the upstream is propagated, with a `[server/tool]` prefix so the model can tell

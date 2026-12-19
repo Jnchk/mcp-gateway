@@ -59,6 +59,7 @@ func TestLoadRejectsWhatMatters(t *testing.T) {
 		{"non-loopback without token", `{"listen":["0.0.0.0:9"],"servers":{"a":{"transport":"http","url":"http://h"}}}`, "non-loopback"},
 		{"path without slash", `{"path":"mcp","servers":{"a":{"transport":"http","url":"http://h"}}}`, "path must"},
 		{"missing env", `{"servers":{"a":{"transport":"http","url":"http://h","headers":{"Authorization":"Bearer ${NOPE}"}}}}`, "NOPE"},
+		{"missing env in upload_url", `{"servers":{"a":{"transport":"http","url":"http://h","upload_url":"http://h/upload?x=${NOPE_UPLOAD}"}}}`, "NOPE_UPLOAD"},
 		{"bad duration", `{"idle_timeout":"60","servers":{"a":{"transport":"http","url":"http://h"}}}`, "duration"},
 	}
 	for _, tc := range cases {
@@ -81,16 +82,21 @@ func TestLoadExpandsEnv(t *testing.T) {
 	    "a": {
 	      "transport": "http",
 	      "url": "http://127.0.0.1:2/mcp",
+	      "upload_url": "http://127.0.0.1:${TEST_UPLOAD_PORT}/upload",
 	      "headers": {"Authorization": "Bearer ${TEST_TOKEN}"}
 	    }
 	  }
 	}`
+	t.Setenv("TEST_UPLOAD_PORT", "9999")
 	c, err := Load(write(t, body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.Token != "s3cret" || c.Servers["a"].Headers["Authorization"] != "Bearer s3cret" {
 		t.Fatalf("expansion failed: %#v", c)
+	}
+	if got := c.Servers["a"].UploadURL; got != "http://127.0.0.1:9999/upload" {
+		t.Fatalf("upload_url = %q", got)
 	}
 }
 

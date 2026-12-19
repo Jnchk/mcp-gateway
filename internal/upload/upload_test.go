@@ -13,9 +13,9 @@ import (
 )
 
 type recorded struct {
-	method, path, query, auth, contentType string
-	body                                   string
-	calls                                  int
+	method, path, query, rawQuery, auth, contentType string
+	body                                             string
+	calls                                            int
 }
 
 func fakeUpstream(t *testing.T, status int, response string) (*httptest.Server, *recorded) {
@@ -26,6 +26,7 @@ func fakeUpstream(t *testing.T, status int, response string) (*httptest.Server, 
 		rec.method = r.Method
 		rec.path = r.URL.Path
 		rec.query = r.URL.Query().Get("filename")
+		rec.rawQuery = r.URL.RawQuery
 		rec.auth = r.Header.Get("Authorization")
 		rec.contentType = r.Header.Get("Content-Type")
 		b, _ := io.ReadAll(r.Body)
@@ -66,6 +67,27 @@ func TestUploadForwardsToUpstream(t *testing.T) {
 	}
 	if rec.auth != "Bearer upstream-token" || rec.contentType != "application/octet-stream" || rec.body != "pdf-bytes" {
 		t.Fatalf("upstream headers/body = %+v", rec)
+	}
+}
+
+func TestUploadPreservesUploadURLQuery(t *testing.T) {
+	srv, rec := fakeUpstream(t, http.StatusCreated, `{"id":"tok"}`)
+	reg := registry.New(&config.Config{Servers: map[string]config.Upstream{
+		"red": {
+			Transport: "http", URL: "http://unused/mcp",
+			UploadURL: srv.URL + "/upload?tenant=a&x=1",
+		},
+	}}, registry.Options{})
+	t.Cleanup(reg.Close)
+
+	req := httptest.NewRequest(http.MethodPost, "/upload/red?filename=report.pdf", strings.NewReader("data"))
+	res := httptest.NewRecorder()
+	Handler(reg, "", 1<<20).ServeHTTP(res, req)
+	if res.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", res.Code, res.Body.String())
+	}
+	if rec.query != "report.pdf" || !strings.Contains(rec.rawQuery, "tenant=a") || !strings.Contains(rec.rawQuery, "x=1") {
+		t.Fatalf("upstream query = %q", rec.rawQuery)
 	}
 }
 

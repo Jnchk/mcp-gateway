@@ -237,3 +237,33 @@ func (c *countingSession) ListTools(ctx context.Context, p *mcp.ListToolsParams)
 	c.listCalls.Add(1)
 	return c.fakeSession.ListTools(ctx, p)
 }
+
+type blockingListSession struct {
+	fakeSession
+}
+
+func (b *blockingListSession) ListTools(ctx context.Context, _ *mcp.ListToolsParams) (*mcp.ListToolsResult, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestToolsHonoursCallTimeout(t *testing.T) {
+	reg := New(baseConfig(), Options{
+		Dial: func(context.Context, string, config.Upstream) (Session, error) {
+			return &blockingListSession{}, nil
+		},
+		ConnectTimeout: time.Second,
+		CallTimeout:    20 * time.Millisecond,
+		SchemaTTL:      time.Minute,
+	})
+	t.Cleanup(reg.Close)
+
+	start := time.Now()
+	_, err := reg.Tools(context.Background(), "up")
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want deadline exceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("Tools blocked for %v", elapsed)
+	}
+}

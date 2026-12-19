@@ -24,6 +24,12 @@ gofmt -w .
 go test ./internal/gateway -run TestCatalogBudget -v   # the token-budget guard
 ```
 
+## Rust workspace
+
+`rust/` holds the shared `gateway-api` client, the egui desktop GUI (`gateway-gui`), and the Rust
+gateway crates under development (`gateway-core`, `mcp-gateway`). The Rust gateway is not deployed
+yet; the Go gateway remains the production binary. See [`rust/README.md`](rust/README.md).
+
 Live test against a running `redmine-mcp` (not part of CI):
 
 ```bash

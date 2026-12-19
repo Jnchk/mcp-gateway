@@ -75,10 +75,13 @@ journalctl --user -u mcp-gateway -f
 - Unknown JSON fields are rejected on purpose — a typo should fail at startup, not silently disable a
   timeout.
 
-## Rust workspace (planned)
+## Rust workspace
 
-- `rust/` is the Cargo workspace shared with the Rust GUI. The Rust gateway lives on the
-  `mcp-gateway-rs` branch and implements the same `docs/02_management_api.md` contract.
+- `rust/` is the Cargo workspace: `gateway-api` (client/DTOs), `gateway-gui` (egui, usable now),
+  and the Rust gateway crates `gateway-core` + `mcp-gateway` (under development, not deployed).
+  They implement the same `docs/02_management_api.md` contract. Keep the workspace compiling on
+  main; deployment still uses the Go binary only.
+- Rust toolchain lives in `~/.me/share/rust` (exported by `~/.me/bashrc`).
 
 ## Tests
 

@@ -1,8 +1,8 @@
 # Management Plane & Config Hot Reload (API v1)
 
-Companion to `00_basic_design.md` and `01_tui_design.md`. This is the contract shared by the Go
-gateway (`master`), the Rust GUI (`gateway-api` / `gateway-gui`), and the Rust gateway
-(`mcp-gateway-rs`).
+Companion to `00_basic_design.md`. This is the contract shared by the Go gateway, the Rust GUI
+(`rust/gateway-api` / `rust/gateway-gui`), and the Rust gateway (`rust/gateway-core` /
+`rust/mcp-gateway`, under development).
 
 ## 1. Two planes
 

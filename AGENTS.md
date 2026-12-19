@@ -1,7 +1,7 @@
 # AGENTS.md
 
 MCP gateway (Go) fronting several upstream MCP servers. Design: `docs/00_basic_design.md`; TUI plugin:
-`docs/01_tui_design.md`. Usage: `README.md`.
+`docs/01_tui_design.md`; management API & hot reload: `docs/02_management_api.md`. Usage: `README.md`.
 
 ## Commands
 
@@ -66,6 +66,11 @@ journalctl --user -u mcp-gateway -f
 
 ## Configuration
 
+- `docs/02_management_api.md` is the v1 contract for the separate management listener
+  (`/api/v1/*`, SSE) and config hot reload. It is shared with the Rust GUI and gateway.
+- Only `servers` hot-reloads; changing listener/auth/timeout fields sets `restart_required` and
+  needs a restart. API writes are atomic and preserve `${ENV}` placeholders; the watcher polls
+  every 500 ms by content hash.
 - `config.json` is never committed; `config.example.json` is. Secrets come from `${ENV}`; an unset
   variable fails startup.
 - Unknown JSON fields are rejected on purpose — a typo should fail at startup, not silently disable a

@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -47,6 +48,13 @@ type Upstream struct {
 	UploadRequiresAny []string `json:"upload_requires_any,omitempty"`
 }
 
+// Management configures the separate management listener (API + SSE).
+// An empty Listen disables it.
+type Management struct {
+	Listen []string `json:"listen,omitempty"`
+	Token  string   `json:"token,omitempty"`
+}
+
 type Config struct {
 	Listen         []string            `json:"listen"`
 	Path           string              `json:"path"`
@@ -57,6 +65,7 @@ type Config struct {
 	CallTimeout    Duration            `json:"call_timeout"`
 	SchemaTTL      Duration            `json:"schema_ttl"`
 	MaxUpload      int64               `json:"max_upload"`
+	Management     Management          `json:"management"`
 	Servers        map[string]Upstream `json:"servers"`
 }
 
@@ -70,24 +79,31 @@ func DefaultPath() string {
 }
 
 func Load(path string) (*Config, error) {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	c, err := Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return c, nil
+}
 
-	dec := json.NewDecoder(f)
+// Parse decodes, expands and validates one config document.
+func Parse(data []byte) (*Config, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var c Config
 	if err := dec.Decode(&c); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
 	if err := c.expandEnv(); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
 	c.applyDefaults()
 	if err := c.Validate(); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
 	return &c, nil
 }
@@ -150,6 +166,17 @@ func (c *Config) Validate() error {
 	if c.Token == "" && nonLoopback != "" {
 		return fmt.Errorf("listen includes non-loopback %q: set token", nonLoopback)
 	}
+	mgmtAddrs := splitAddrs(c.Management.Listen)
+	if len(mgmtAddrs) > 0 {
+		if c.Management.Token == "" {
+			return fmt.Errorf("management.listen is set but management.token is empty")
+		}
+		for _, a := range mgmtAddrs {
+			if _, _, err := net.SplitHostPort(a); err != nil {
+				return fmt.Errorf("management listen %q: %w", a, err)
+			}
+		}
+	}
 	if !strings.HasPrefix(c.Path, "/") {
 		return fmt.Errorf("path must start with /")
 	}
@@ -179,15 +206,24 @@ func (c *Config) Validate() error {
 
 // ListenAddrs flattens listen, tolerating comma-separated entries.
 func (c *Config) ListenAddrs() ([]string, error) {
+	return splitAddrs(c.Listen), nil
+}
+
+// ManagementAddrs flattens management.listen, tolerating comma-separated entries.
+func (c *Config) ManagementAddrs() []string {
+	return splitAddrs(c.Management.Listen)
+}
+
+func splitAddrs(entries []string) []string {
 	var out []string
-	for _, entry := range c.Listen {
+	for _, entry := range entries {
 		for _, a := range strings.Split(entry, ",") {
 			if a = strings.TrimSpace(a); a != "" {
 				out = append(out, a)
 			}
 		}
 	}
-	return out, nil
+	return out
 }
 
 func (c *Config) expandEnv() error {
@@ -206,6 +242,10 @@ func (c *Config) expandEnv() error {
 	}
 	c.Token = expand(c.Token)
 	c.StatusToken = expand(c.StatusToken)
+	c.Management.Token = expand(c.Management.Token)
+	for i := range c.Management.Listen {
+		c.Management.Listen[i] = expand(c.Management.Listen[i])
+	}
 	for name, s := range c.Servers {
 		s.URL = expand(s.URL)
 		s.UploadURL = expand(s.UploadURL)

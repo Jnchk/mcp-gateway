@@ -10,7 +10,7 @@ import (
 	"github.com/Jnchk/mcp-gateway/internal/registry"
 )
 
-type upstream struct {
+type Server struct {
 	Name        string  `json:"name"`
 	Transport   string  `json:"transport"`
 	State       string  `json:"state"`
@@ -21,9 +21,34 @@ type upstream struct {
 	RetryInSecs int     `json:"retry_in_s"`
 }
 
-type document struct {
-	GeneratedAt time.Time  `json:"generated_at"`
-	Servers     []upstream `json:"servers"`
+type Document struct {
+	GeneratedAt time.Time `json:"generated_at"`
+	Servers     []Server  `json:"servers"`
+}
+
+// Build renders a network-free status snapshot of the registry.
+func Build(reg *registry.Registry) Document {
+	doc := Document{GeneratedAt: time.Now().UTC(), Servers: []Server{}}
+	for _, s := range reg.Snapshot() {
+		u := Server{
+			Name:        s.Name,
+			Transport:   s.Transport,
+			State:       s.State,
+			Tools:       s.Tools,
+			LatencyMs:   s.LatencyMs,
+			RetryInSecs: s.RetryInSecs,
+		}
+		if !s.LastOK.IsZero() {
+			t := s.LastOK.UTC().Format(time.RFC3339)
+			u.LastOK = &t
+		}
+		if s.LastError != "" {
+			e := s.LastError
+			u.LastError = &e
+		}
+		doc.Servers = append(doc.Servers, u)
+	}
+	return doc
 }
 
 // Handler returns the /status handler. An empty token disables the endpoint:
@@ -47,26 +72,7 @@ func Handler(reg *registry.Registry, token string) http.Handler {
 			return
 		}
 
-		doc := document{GeneratedAt: time.Now().UTC(), Servers: []upstream{}}
-		for _, s := range reg.Snapshot() {
-			u := upstream{
-				Name:        s.Name,
-				Transport:   s.Transport,
-				State:       s.State,
-				Tools:       s.Tools,
-				LatencyMs:   s.LatencyMs,
-				RetryInSecs: s.RetryInSecs,
-			}
-			if !s.LastOK.IsZero() {
-				t := s.LastOK.UTC().Format(time.RFC3339)
-				u.LastOK = &t
-			}
-			if s.LastError != "" {
-				e := s.LastError
-				u.LastError = &e
-			}
-			doc.Servers = append(doc.Servers, u)
-		}
+		doc := Build(reg)
 
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")

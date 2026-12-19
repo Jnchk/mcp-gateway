@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"sort"
 	"sync"
 	"time"
@@ -38,6 +39,7 @@ type Options struct {
 
 type Registry struct {
 	opts    Options
+	mu      sync.RWMutex // guards servers and names
 	servers map[string]*entry
 	names   []string
 
@@ -52,6 +54,7 @@ type entry struct {
 	dialMu sync.Mutex // serialises connect attempts
 	mu     sync.Mutex // guards everything below
 
+	retired  bool
 	sess     Session
 	inflight int
 	lastUsed time.Time
@@ -84,28 +87,110 @@ func New(cfg *config.Config, opts Options) *Registry {
 
 	r := &Registry{opts: opts, servers: map[string]*entry{}}
 	for name, u := range cfg.Servers {
-		if u.UploadRequiresAny == nil {
-			u.UploadRequiresAny = []string{"create_issue", "update_issue"}
-		}
-		r.servers[name] = &entry{name: name, cfg: u}
+		r.servers[name] = newEntry(name, u)
 		r.names = append(r.names, name)
 	}
 	sort.Strings(r.names)
 	return r
 }
 
-func (r *Registry) Names() []string { return append([]string(nil), r.names...) }
+func normalizeUpstream(u config.Upstream) config.Upstream {
+	if u.UploadRequiresAny == nil {
+		u.UploadRequiresAny = []string{"create_issue", "update_issue"}
+	}
+	return u
+}
+
+func newEntry(name string, u config.Upstream) *entry {
+	return &entry{name: name, cfg: normalizeUpstream(u)}
+}
+
+// Diff reports how an Update changed the upstream table.
+type Diff struct {
+	Added   []string `json:"added,omitempty"`
+	Changed []string `json:"changed,omitempty"`
+	Removed []string `json:"removed,omitempty"`
+}
+
+// Update reconciles the upstream table with a reloaded configuration. Unchanged
+// upstreams keep their sessions and tool caches; changed and removed entries
+// are retired and their sessions close once no caller is using them.
+func (r *Registry) Update(cfg *config.Config) Diff {
+	var next = make(map[string]*entry, len(cfg.Servers))
+	var diff Diff
+	var retired []*entry
+
+	r.mu.Lock()
+	for name, u := range cfg.Servers {
+		u = normalizeUpstream(u)
+		if old, ok := r.servers[name]; ok {
+			if reflect.DeepEqual(old.cfg, u) {
+				next[name] = old
+				continue
+			}
+			retired = append(retired, old)
+			diff.Changed = append(diff.Changed, name)
+		} else {
+			diff.Added = append(diff.Added, name)
+		}
+		next[name] = newEntry(name, u)
+	}
+	for name, old := range r.servers {
+		if _, ok := next[name]; !ok {
+			retired = append(retired, old)
+			diff.Removed = append(diff.Removed, name)
+		}
+	}
+	names := make([]string, 0, len(next))
+	for name := range next {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	sort.Strings(diff.Added)
+	sort.Strings(diff.Changed)
+	sort.Strings(diff.Removed)
+	r.servers = next
+	r.names = names
+	r.mu.Unlock()
+
+	for _, e := range retired {
+		e.retire()
+	}
+	return diff
+}
+
+func (e *entry) retire() {
+	e.mu.Lock()
+	e.retired = true
+	var s Session
+	if e.inflight == 0 && e.sess != nil {
+		s = e.sess
+		e.sess = nil
+	}
+	e.mu.Unlock()
+	if s != nil {
+		go s.Close()
+	}
+}
+
+func (r *Registry) Names() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]string(nil), r.names...)
+}
 
 func (r *Registry) HasServer(name string) bool {
+	r.mu.RLock()
 	_, ok := r.servers[name]
+	r.mu.RUnlock()
 	return ok
 }
 
 // Upstream returns a copy of the configured upstream, for routes that speak
 // HTTP to it directly (the upload staging passthrough).
 func (r *Registry) Upstream(name string) (config.Upstream, bool) {
-	e, ok := r.servers[name]
-	if !ok {
+	e, err := r.entry(name)
+	if err != nil {
 		return config.Upstream{}, false
 	}
 	return e.cfg, true
@@ -113,8 +198,8 @@ func (r *Registry) Upstream(name string) (config.Upstream, bool) {
 
 // Allowed reports whether the allow/deny lists permit a tool on this upstream.
 func (r *Registry) Allowed(name, tool string) bool {
-	e, ok := r.servers[name]
-	if !ok {
+	e, err := r.entry(name)
+	if err != nil {
 		return false
 	}
 	matches := func(patterns []string) bool {
@@ -135,9 +220,12 @@ func (r *Registry) Allowed(name, tool string) bool {
 }
 
 func (r *Registry) entry(name string) (*entry, error) {
+	r.mu.RLock()
 	e, ok := r.servers[name]
+	names := append([]string(nil), r.names...)
+	r.mu.RUnlock()
 	if !ok {
-		return nil, fmt.Errorf("unknown server %q (configured: %v)", name, r.names)
+		return nil, fmt.Errorf("unknown server %q (configured: %v)", name, names)
 	}
 	return e, nil
 }
@@ -183,8 +271,36 @@ func (r *Registry) Tools(ctx context.Context, name string) ([]*mcp.Tool, error) 
 	}
 	e.mu.Unlock()
 
+	tools, err := r.fetchTools(ctx, e)
+	if err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	e.tools, e.toolsAt = tools, r.opts.Now()
+	e.mu.Unlock()
+	return tools, nil
+}
+
+// Probe bypasses the schema cache: it connects (if needed), fetches the
+// upstream catalog and refreshes the cached tools.
+func (r *Registry) Probe(ctx context.Context, name string) ([]*mcp.Tool, error) {
+	e, err := r.entry(name)
+	if err != nil {
+		return nil, err
+	}
+	tools, err := r.fetchTools(ctx, e)
+	if err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	e.tools, e.toolsAt = tools, r.opts.Now()
+	e.mu.Unlock()
+	return tools, nil
+}
+
+func (r *Registry) fetchTools(ctx context.Context, e *entry) ([]*mcp.Tool, error) {
 	var tools []*mcp.Tool
-	err = r.withSession(ctx, e, func(s Session) error {
+	err := r.withSession(ctx, e, func(s Session) error {
 		lctx, cancel := context.WithTimeout(ctx, r.opts.CallTimeout)
 		defer cancel()
 		cursor := ""
@@ -204,9 +320,6 @@ func (r *Registry) Tools(ctx context.Context, name string) ([]*mcp.Tool, error) 
 	if err != nil {
 		return nil, err
 	}
-	e.mu.Lock()
-	e.tools, e.toolsAt = tools, r.opts.Now()
-	e.mu.Unlock()
 	return tools, nil
 }
 
@@ -225,6 +338,10 @@ func (r *Registry) acquire(ctx context.Context, e *entry) (Session, error) {
 	now := r.opts.Now()
 
 	e.mu.Lock()
+	if e.retired {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("upstream %q configuration changed", e.name)
+	}
 	if e.sess != nil {
 		e.inflight++
 		e.lastUsed = now
@@ -248,6 +365,10 @@ func (r *Registry) acquire(ctx context.Context, e *entry) (Session, error) {
 	defer e.dialMu.Unlock()
 
 	e.mu.Lock()
+	if e.retired {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("upstream %q configuration changed", e.name)
+	}
 	if e.sess != nil {
 		e.inflight++
 		e.lastUsed = now
@@ -269,6 +390,11 @@ func (r *Registry) acquire(ctx context.Context, e *entry) (Session, error) {
 	}
 
 	e.mu.Lock()
+	if e.retired {
+		e.mu.Unlock()
+		go s.Close()
+		return nil, fmt.Errorf("upstream %q configuration changed", e.name)
+	}
 	e.sess = s
 	e.inflight = 1
 	e.lastUsed = now
@@ -282,24 +408,21 @@ func (r *Registry) acquire(ctx context.Context, e *entry) (Session, error) {
 }
 
 func (r *Registry) release(e *entry, err error) {
+	now := r.opts.Now()
 	e.mu.Lock()
-	defer e.mu.Unlock()
-
 	e.inflight--
-	e.lastUsed = r.opts.Now()
-	if err == nil || e.inflight > 0 {
-		if err != nil {
-			e.recordFailure(err, r.opts.Now())
-		}
-		return
+	e.lastUsed = now
+	if err != nil {
+		e.recordFailure(err, now)
 	}
-	// A transport error means the session is no longer trustworthy; drop it so
-	// the next call reconnects (subject to backoff).
-	e.recordFailure(err, r.opts.Now())
-	if e.sess != nil {
-		s := e.sess
+	var toClose Session
+	if e.inflight == 0 && e.sess != nil && (err != nil || e.retired) {
+		toClose = e.sess
 		e.sess = nil
-		go s.Close()
+	}
+	e.mu.Unlock()
+	if toClose != nil {
+		go toClose.Close()
 	}
 }
 
@@ -331,9 +454,16 @@ type Snapshot struct {
 // Snapshot reports state without touching the network.
 func (r *Registry) Snapshot() []Snapshot {
 	now := r.opts.Now()
-	out := make([]Snapshot, 0, len(r.names))
-	for _, name := range r.names {
-		e := r.servers[name]
+	r.mu.RLock()
+	names := append([]string(nil), r.names...)
+	entries := make([]*entry, 0, len(names))
+	for _, name := range names {
+		entries = append(entries, r.servers[name])
+	}
+	r.mu.RUnlock()
+	out := make([]Snapshot, 0, len(names))
+	for i, e := range entries {
+		name := names[i]
 		e.mu.Lock()
 		s := Snapshot{
 			Name:      name,
@@ -386,7 +516,13 @@ func (r *Registry) Start() {
 
 func (r *Registry) sweep() {
 	now := r.opts.Now()
+	r.mu.RLock()
+	entries := make([]*entry, 0, len(r.servers))
 	for _, e := range r.servers {
+		entries = append(entries, e)
+	}
+	r.mu.RUnlock()
+	for _, e := range entries {
 		e.mu.Lock()
 		if e.sess != nil && e.inflight == 0 && now.Sub(e.lastUsed) >= r.opts.IdleTimeout {
 			s := e.sess
@@ -406,7 +542,13 @@ func (r *Registry) Close() {
 		close(r.stop)
 		r.wg.Wait()
 	}
+	r.mu.RLock()
+	entries := make([]*entry, 0, len(r.servers))
 	for _, e := range r.servers {
+		entries = append(entries, e)
+	}
+	r.mu.RUnlock()
+	for _, e := range entries {
 		e.mu.Lock()
 		s := e.sess
 		e.sess = nil

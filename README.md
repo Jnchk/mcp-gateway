@@ -57,6 +57,15 @@ Copy [`config.example.json`](config.example.json) to `~/.config/mcp-gateway/conf
 | `servers.<name>` | `http` (`url`, `headers`, optional `upload_url`) or `stdio` (`command`, `env`, `cwd`) |
 | `allow` / `deny` | tool name lists (`*` supported); `deny` wins and is checked before connecting |
 | `upload_requires_any` | tools whose permission enables `/upload/<server>`; default `["create_issue","update_issue"]`, use `["write"]` for obsitrace, `[]` disables |
+| `management.listen` / `management.token` | separate management listener for `/api/v1/*` + SSE; disabled when `listen` is empty; `token` is required when enabled |
+
+## Management API and hot reload
+
+The management plane runs on its own listener with its own bearer token (`management.token`,
+distinct from the MCP token). Editing `config.json` (by an agent or a human) is picked up within
+~500 ms: valid changes reconcile upstreams and bump `config_rev`; invalid changes keep the old
+config and expose `reload_error`. The full HTTP/SSE contract lives in
+[`docs/02_management_api.md`](docs/02_management_api.md).
 
 ## Run
 

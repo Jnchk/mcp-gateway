@@ -144,6 +144,37 @@ func TestUploadURLDerivation(t *testing.T) {
 	}
 }
 
+func TestManagementConfig(t *testing.T) {
+	t.Setenv("TEST_ADMIN", "admin-secret")
+	t.Setenv("TEST_MGMT_PORT", "8931")
+	body := `{
+	  "management": {
+	    "listen": ["127.0.0.1:${TEST_MGMT_PORT}"],
+	    "token": "${TEST_ADMIN}"
+	  },
+	  "servers": {"a": {"transport": "http", "url": "http://h"}}
+	}`
+	c, err := Load(write(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.ManagementAddrs(); len(got) != 1 || got[0] != "127.0.0.1:8931" {
+		t.Fatalf("management addrs = %v", got)
+	}
+	if c.Management.Token != "admin-secret" {
+		t.Fatalf("management token was not expanded")
+	}
+
+	_, err = Load(write(t, `{"management":{"listen":["127.0.0.1:1"]},"servers":{"a":{"transport":"http","url":"http://h"}}}`))
+	if err == nil || !strings.Contains(err.Error(), "management.token") {
+		t.Fatalf("missing management token err = %v", err)
+	}
+	_, err = Load(write(t, `{"management":{"listen":["127.0.0.1"],"token":"x"},"servers":{"a":{"transport":"http","url":"http://h"}}}`))
+	if err == nil || !strings.Contains(err.Error(), "management listen") {
+		t.Fatalf("bad management listen err = %v", err)
+	}
+}
+
 func TestMaxUploadDefaultAndOverride(t *testing.T) {
 	c, err := Load(write(t, minimal))
 	if err != nil {

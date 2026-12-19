@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -245,6 +246,81 @@ type blockingListSession struct {
 func (b *blockingListSession) ListTools(ctx context.Context, _ *mcp.ListToolsParams) (*mcp.ListToolsResult, error) {
 	<-ctx.Done()
 	return nil, ctx.Err()
+}
+
+func TestUpdateReconcilesUpstreams(t *testing.T) {
+	var mu sync.Mutex
+	dials := map[string]int{}
+	sessions := map[string]*fakeSession{}
+	dial := func(_ context.Context, name string, _ config.Upstream) (Session, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		dials[name]++
+		s := &fakeSession{}
+		sessions[name] = s
+		return s, nil
+	}
+	cfg := &config.Config{Servers: map[string]config.Upstream{
+		"keep":   {Transport: "http", URL: "http://h/mcp"},
+		"drop":   {Transport: "http", URL: "http://h/mcp"},
+		"change": {Transport: "http", URL: "http://h/mcp"},
+	}}
+	reg := New(cfg, Options{
+		Dial: dial, ConnectTimeout: time.Second, CallTimeout: time.Second, SchemaTTL: time.Minute,
+	})
+	t.Cleanup(reg.Close)
+	for _, name := range []string{"keep", "drop", "change"} {
+		if _, err := reg.Call(context.Background(), name, "x", nil); err != nil {
+			t.Fatalf("call %s: %v", name, err)
+		}
+	}
+
+	mu.Lock()
+	keepSess, dropSess, changeSess := sessions["keep"], sessions["drop"], sessions["change"]
+	mu.Unlock()
+
+	updated := &config.Config{Servers: map[string]config.Upstream{
+		"keep":   {Transport: "http", URL: "http://h/mcp"},
+		"change": {Transport: "http", URL: "http://h2/mcp"},
+		"new":    {Transport: "http", URL: "http://h3/mcp"},
+	}}
+	diff := reg.Update(updated)
+	wantDiff := Diff{Added: []string{"new"}, Changed: []string{"change"}, Removed: []string{"drop"}}
+	if !reflect.DeepEqual(diff, wantDiff) {
+		t.Fatalf("diff = %#v, want %#v", diff, wantDiff)
+	}
+	if names := reg.Names(); !reflect.DeepEqual(names, []string{"change", "keep", "new"}) {
+		t.Fatalf("names = %v", names)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		if dropSess.closed.Load() && changeSess.closed.Load() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("retired sessions not closed: drop=%v change=%v", dropSess.closed.Load(), changeSess.closed.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if keepSess.closed.Load() {
+		t.Fatal("unchanged session was closed")
+	}
+
+	if _, err := reg.Call(context.Background(), "keep", "x", nil); err != nil {
+		t.Fatalf("call keep after update: %v", err)
+	}
+	mu.Lock()
+	keepDials := dials["keep"]
+	mu.Unlock()
+	if keepDials != 1 {
+		t.Fatalf("keep dials = %d, want 1", keepDials)
+	}
+	if _, err := reg.Call(context.Background(), "new", "x", nil); err != nil {
+		t.Fatalf("call new: %v", err)
+	}
+	if _, err := reg.Call(context.Background(), "drop", "x", nil); err == nil {
+		t.Fatal("removed upstream still callable")
+	}
 }
 
 func TestToolsHonoursCallTimeout(t *testing.T) {

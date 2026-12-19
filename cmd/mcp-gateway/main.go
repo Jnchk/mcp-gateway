@@ -19,6 +19,7 @@ import (
 
 	"github.com/Jnchk/mcp-gateway/internal/config"
 	"github.com/Jnchk/mcp-gateway/internal/gateway"
+	"github.com/Jnchk/mcp-gateway/internal/mgmt"
 	"github.com/Jnchk/mcp-gateway/internal/registry"
 	"github.com/Jnchk/mcp-gateway/internal/status"
 	"github.com/Jnchk/mcp-gateway/internal/upload"
@@ -42,9 +43,14 @@ func main() {
 		return
 	}
 
-	cfg, err := config.Load(*configPath)
+	rawCfg, err := os.ReadFile(*configPath)
 	if err != nil {
 		logger.Error("configuration", "err", err)
+		os.Exit(1)
+	}
+	cfg, err := config.Parse(rawCfg)
+	if err != nil {
+		logger.Error("configuration", "path", *configPath, "err", err)
 		os.Exit(1)
 	}
 
@@ -66,10 +72,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	mgr := mgmt.New(*configPath, cfg, rawCfg, reg, mgmt.Options{Logger: logger})
+	mgr.Start(ctx)
+
 	if *stdio {
 		err = srv.Run(ctx, &mcp.StdioTransport{})
 	} else {
-		err = serveHTTP(ctx, cfg, reg, srv, logger)
+		err = serveHTTP(ctx, cfg, reg, srv, mgr, logger)
 	}
 	if err != nil {
 		logger.Error("server", "err", err)
@@ -77,7 +86,7 @@ func main() {
 	}
 }
 
-func serveHTTP(ctx context.Context, cfg *config.Config, reg *registry.Registry, srv *mcp.Server, logger *slog.Logger) error {
+func serveHTTP(ctx context.Context, cfg *config.Config, reg *registry.Registry, srv *mcp.Server, mgr *mgmt.Manager, logger *slog.Logger) error {
 	handler := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return srv },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
@@ -90,18 +99,35 @@ func serveHTTP(ctx context.Context, cfg *config.Config, reg *registry.Registry, 
 	// gateway instead of requiring a direct connection to the upstream.
 	mux.Handle("/upload/", upload.Handler(reg, cfg.Token, cfg.MaxUpload))
 
+	type bind struct {
+		addr       string
+		handler    http.Handler
+		management bool
+	}
+	var bindings []bind
 	addrs, err := cfg.ListenAddrs()
 	if err != nil {
 		return err
 	}
-	var listeners []net.Listener
 	for _, addr := range addrs {
-		ln, listenErr := net.Listen("tcp", addr)
+		bindings = append(bindings, bind{addr: addr, handler: mux})
+	}
+	for _, addr := range cfg.ManagementAddrs() {
+		bindings = append(bindings, bind{
+			addr:       addr,
+			handler:    mgmt.Handler(mgr, cfg.Management.Token),
+			management: true,
+		})
+	}
+
+	var listeners []net.Listener
+	for _, b := range bindings {
+		ln, listenErr := net.Listen("tcp", b.addr)
 		if listenErr != nil {
 			for _, open := range listeners {
 				_ = open.Close()
 			}
-			return fmt.Errorf("listen %s: %w", addr, listenErr)
+			return fmt.Errorf("listen %s: %w", b.addr, listenErr)
 		}
 		listeners = append(listeners, ln)
 	}
@@ -112,9 +138,14 @@ func serveHTTP(ctx context.Context, cfg *config.Config, reg *registry.Registry, 
 	servers := make([]*http.Server, len(listeners))
 	errCh := make(chan error, len(listeners))
 	for i, ln := range listeners {
-		hs := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+		b := bindings[i]
+		hs := &http.Server{Handler: b.handler, ReadHeaderTimeout: 10 * time.Second}
 		servers[i] = hs
-		logger.Info("listening", "addr", ln.Addr().String(), "path", cfg.Path, "status", cfg.StatusToken != "")
+		if b.management {
+			logger.Info("management listening", "addr", ln.Addr().String(), "api", "/api/v1/")
+		} else {
+			logger.Info("listening", "addr", ln.Addr().String(), "path", cfg.Path, "status", cfg.StatusToken != "")
+		}
 		go func() { errCh <- hs.Serve(ln) }()
 	}
 	go func() {

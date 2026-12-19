@@ -18,8 +18,8 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
-# stdio upstreams such as tokensave keep state in ~/.tokensave and write project indexes.
-ReadWritePaths=%h/.tokensave %h/workspace
+# tokensave state/project indexes, and the management API's atomic config writes.
+ReadWritePaths=%h/.tokensave %h/workspace %h/.config/mcp-gateway
 
 [Install]
 WantedBy=default.target

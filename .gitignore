@@ -14,3 +14,6 @@ config.json
 
 .codegraph/
 .playwright-mcp/
+
+# rust build output
+/rust/target/

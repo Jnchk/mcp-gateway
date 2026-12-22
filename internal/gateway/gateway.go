@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Jnchk/mcp-gateway/internal/registry"
+	"github.com/Jnchk/mcp-gateway/internal/upload"
 )
 
 // resultBudget caps a single upstream result so one runaway page cannot eat the
@@ -19,10 +20,13 @@ import (
 const resultBudget = 256 << 10
 
 type Gateway struct {
-	reg *registry.Registry
+	reg     *registry.Registry
+	uploads *upload.Resolver
 }
 
-func New(reg *registry.Registry) *Gateway { return &Gateway{reg: reg} }
+func New(reg *registry.Registry, uploads *upload.Resolver) *Gateway {
+	return &Gateway{reg: reg, uploads: uploads}
+}
 
 func Register(srv *mcp.Server, g *Gateway) {
 	add(srv, &mcp.Tool{
@@ -157,7 +161,15 @@ func (g *Gateway) callTool(ctx context.Context, _ *mcp.CallToolRequest, in callT
 
 	var args any
 	if len(in.Arguments) > 0 {
-		args = in.Arguments
+		resolved := in.Arguments
+		if g.uploads != nil {
+			var err error
+			resolved, err = g.uploads.Resolve(ctx, in.Server, in.Arguments)
+			if err != nil {
+				return nil, nil, fmt.Errorf("upload: %w", err)
+			}
+		}
+		args = resolved
 	}
 	res, err := g.reg.Call(ctx, in.Server, in.Tool, args)
 	if err != nil {

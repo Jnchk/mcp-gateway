@@ -64,13 +64,22 @@ func main() {
 	reg.Start()
 	defer reg.Close()
 
+	uploadDir, err := upload.DefaultDir()
+	if err != nil {
+		logger.Error("upload cache", "err", err)
+		os.Exit(1)
+	}
+	store := upload.NewStore(uploadDir, cfg.UploadTTL.Value())
+	uploads := upload.NewResolver(store, reg, nil)
+
 	srv := mcp.NewServer(&mcp.Implementation{Name: "mcp-gateway", Version: version}, &mcp.ServerOptions{
 		Instructions: instructions(cfg),
 	})
-	gateway.Register(srv, gateway.New(reg))
+	gateway.Register(srv, gateway.New(reg, uploads))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	store.Start(ctx)
 
 	mgr := mgmt.New(*configPath, cfg, rawCfg, reg, mgmt.Options{Logger: logger})
 	mgr.Start(ctx)
@@ -78,7 +87,7 @@ func main() {
 	if *stdio {
 		err = srv.Run(ctx, &mcp.StdioTransport{})
 	} else {
-		err = serveHTTP(ctx, cfg, reg, srv, mgr, logger)
+		err = serveHTTP(ctx, cfg, reg, srv, mgr, store, logger)
 	}
 	if err != nil {
 		logger.Error("server", "err", err)
@@ -86,7 +95,7 @@ func main() {
 	}
 }
 
-func serveHTTP(ctx context.Context, cfg *config.Config, reg *registry.Registry, srv *mcp.Server, mgr *mgmt.Manager, logger *slog.Logger) error {
+func serveHTTP(ctx context.Context, cfg *config.Config, reg *registry.Registry, srv *mcp.Server, mgr *mgmt.Manager, store *upload.Store, logger *slog.Logger) error {
 	handler := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return srv },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
@@ -97,7 +106,7 @@ func serveHTTP(ctx context.Context, cfg *config.Config, reg *registry.Registry, 
 	mux.Handle("/status", status.Handler(reg, cfg.StatusToken))
 	// POST /upload/<upstream>?filename=... keeps client-side staging on the
 	// gateway instead of requiring a direct connection to the upstream.
-	mux.Handle("/upload/", upload.Handler(reg, cfg.Token, cfg.MaxUpload))
+	mux.Handle("/upload/", upload.Handler(reg, store, cfg.Token, cfg.MaxUpload))
 
 	type bind struct {
 		addr       string

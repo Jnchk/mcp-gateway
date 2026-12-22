@@ -1,25 +1,20 @@
-// Package upload forwards a staged file to an upstream's own /upload route so
-// clients never talk to upstreams directly.
+// Package upload owns gateway-local staging, the /upload/<server> route and
+// resolving staged files into upstream tool arguments on demand.
 package upload
 
 import (
-	"bytes"
 	"crypto/subtle"
-	"io"
+	"encoding/json"
+	"errors"
 	"net/http"
-	"net/url"
 	"strings"
-	"time"
 
 	"github.com/Jnchk/mcp-gateway/internal/registry"
 )
 
-const upstreamTimeout = 60 * time.Second
-
-// Handler serves POST /upload/<server>?filename=<name>.
-func Handler(reg *registry.Registry, token string, maxBytes int64) http.Handler {
-	client := &http.Client{Timeout: upstreamTimeout}
-
+// Handler serves POST /upload/<server>?filename=<name>. It stores the file
+// in the gateway cache without contacting the upstream.
+func Handler(reg *registry.Registry, store *Store, token string, maxBytes int64) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -40,12 +35,10 @@ func Handler(reg *registry.Registry, token string, maxBytes int64) http.Handler 
 			http.Error(w, "unknown server "+name, http.StatusBadRequest)
 			return
 		}
-		if upstream.Transport != "http" || upstream.UploadURL == "" {
-			http.Error(w, "server "+name+" does not support uploads (needs an http upstream with upload_url)", http.StatusBadRequest)
+		if mode, _ := upstream.EffectiveUpload(); mode == "" {
+			http.Error(w, "server "+name+" does not support uploads (set upload.mode or upload_url)", http.StatusBadRequest)
 			return
 		}
-		// Staged ids are only useful for the tools that consume them. Those
-		// are configured per upstream, so the same allow/deny policy applies.
 		allowed := false
 		for _, tool := range upstream.UploadRequiresAny {
 			if reg.Allowed(name, tool) {
@@ -63,49 +56,19 @@ func Handler(reg *registry.Registry, token string, maxBytes int64) http.Handler 
 			return
 		}
 
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+		staged, err := store.Save(filename, r.Body, maxBytes)
 		if err != nil {
-			http.Error(w, "reading body: "+err.Error(), http.StatusBadRequest)
+			if errors.Is(err, ErrTooLarge) {
+				http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+				return
+			}
+			http.Error(w, "saving upload: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if int64(len(body)) > maxBytes {
-			http.Error(w, "file exceeds the gateway upload limit", http.StatusRequestEntityTooLarge)
-			return
-		}
-
-		target, err := url.Parse(upstream.UploadURL)
-		if err != nil {
-			http.Error(w, "invalid upstream upload_url: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-		q := target.Query()
-		q.Set("filename", filename)
-		target.RawQuery = q.Encode()
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.String(), bytes.NewReader(body))
-		if err != nil {
-			http.Error(w, "building upstream request: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-		req.Header.Set("Content-Type", "application/octet-stream")
-		req.Header.Set("Accept", "application/json")
-		for k, v := range upstream.Headers {
-			req.Header.Set(k, v)
-		}
-
-		resp, err := client.Do(req)
-		if err != nil {
-			http.Error(w, "upstream "+name+": "+err.Error(), http.StatusBadGateway)
-			return
-		}
-		defer resp.Body.Close()
-
-		ct := resp.Header.Get("Content-Type")
-		if ct == "" {
-			ct = "application/json"
-		}
-		w.Header().Set("Content-Type", ct)
-		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, io.LimitReader(resp.Body, 1<<20))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(staged)
 	})
 }
 

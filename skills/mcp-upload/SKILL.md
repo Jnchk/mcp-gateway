@@ -1,6 +1,6 @@
 ---
 name: mcp-upload
-description: Stage a local file through mcp-gateway's upload route and return the id a tool can consume. Use when a file on this machine must reach any upstream that accepts upload ids.
+description: Stage a local file in mcp-gateway's cache and return the gateway upload id a tool call can resolve. Use when a file on this machine must reach an upstream MCP tool.
 ---
 
 # mcp-upload
@@ -12,12 +12,30 @@ is whichever upstream name the gateway has configured.
 POST http://<gateway>/upload/<server>?filename=<name>
 Authorization: Bearer <gateway token>
 Content-Type: application/octet-stream
-→ 201 {"id": "...", "filename": "...", "size": 123, "sha256": "..."}
+→ 201 {"id": "gwup_...", "filename": "...", "size": 123, "expires_at": "..."}
 ```
 
-The id is single-use and expires (the upstream decides the TTL; 15 minutes is the common default).
-Pass it to the argument the consuming tool documents for upload ids; the argument name differs per
-upstream and is named by that upstream's own skill.
+The file is stored in the gateway's cache; the upstream is **not** contacted yet. The id expires
+after the gateway's `upload_ttl` (default 15 minutes). The upstream can be idle/stopped and restaged
+later; calling the tool resolves the file when needed.
+
+## Using the id in a tool call
+
+Pass the gateway id where the tool expects the file value, either explicitly:
+
+```json
+{ "attachment": { "$gateway_upload": "gwup_..." } }
+```
+
+or as a bare `gwup_...` string (compatibility with older skills). `call_tool` resolves it according
+to the upstream's upload policy configured in the gateway:
+
+- `http_upload`: gateway uploads the cached file to the upstream's `/upload` and substitutes the returned id
+- `inline_base64`: substitutes the base64 file content
+- `inline_text`: substitutes the UTF-8 file content
+- `local_path`: substitutes the cached file's absolute path
+
+Unknown/expired ids fail the call; upload again.
 
 ## Usage
 
@@ -48,11 +66,11 @@ Never pass `--token` on the command line: it lands in shell history.
 
 ## Requirements
 
-- The gateway must have that upstream configured, and its `upload_requires_any` tools must be allowed
-  (otherwise the gateway answers 403 without contacting the upstream).
-- The upstream must implement `POST /upload` and return a JSON body with an `id`. Servers that only
-  expose MCP tools have no staging route and will fail with the upstream's 404.
-- The file must be non-empty, and text-only servers reject invalid UTF-8.
-- Staging routes are HTTP-only; stdio upstreams need the tool's inline content instead.
+- The gateway must have that upstream configured, an upload policy configured (or legacy `upload_url`),
+  and its `upload_requires_any` tools must be allowed (otherwise the gateway answers 400/403 without
+  contacting the upstream).
+- The file must be non-empty. For `inline_text` the file must be valid UTF-8.
+- If the upstream only exposes MCP tools without an upload mechanism, use `inline_base64`,
+  `inline_text` or `local_path` (or set an `upload.url` if it has a separate upload service).
 
 Exit codes: `0` printed an id · `2` usage/config · `3` HTTP error · `4` local file error.

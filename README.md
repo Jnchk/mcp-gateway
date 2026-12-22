@@ -55,7 +55,8 @@ Copy [`config.example.json`](config.example.json) to `~/.config/mcp-gateway/conf
 | `call_timeout` | per-tool-call deadline (default `120s`) |
 | `schema_ttl` | tool-catalog cache lifetime (default `5m`) |
 | `max_upload` | cap for `POST /upload/<server>` (default 25 MiB) |
-| `servers.<name>` | `http` (`url`, `headers`, optional `upload_url`) or `stdio` (`command`, `env`, `cwd`); optional per-upstream `idle_timeout` overrides the global value |
+| `upload_ttl` | gateway staging lifetime for uploaded files (default `15m`) |
+| `servers.<name>` | `http` (`url`, `headers`, optional `upload_url`) or `stdio` (`command`, `env`, `cwd`); optional per-upstream `idle_timeout` overrides the global value; optional `upload` policy (`mode`, `url`) |
 | `allow` / `deny` | tool name lists (`*` supported); `deny` wins and is checked before connecting |
 | `upload_requires_any` | tools whose permission enables `/upload/<server>`; default `["create_issue","update_issue"]`, use `["write"]` for obsitrace, `[]` disables |
 | `management.listen` / `management.token` | separate management listener for `/api/v1/*` + SSE; disabled when `listen` is empty; `token` is required when enabled |
@@ -97,21 +98,37 @@ mcp-gateway --config ~/.config/mcp-gateway/config.json --stdio     # stdio
 A result above 256 KiB is truncated with a visible marker. Upstream `IsError` results keep their text
 and gain a `[server/tool]` prefix.
 
-## Upload passthrough
+## Gateway-local upload staging
 
-Clients can stage a file without ever talking to the upstream:
+Clients stage a file in the gateway cache; no upstream is contacted and no upstream process/connection
+is needed at upload time:
 
 ```
 POST http://127.0.0.1:8930/upload/<server>?filename=report.pdf
 Authorization: Bearer <token>            # the MCP token, not the status token
 Content-Type: application/octet-stream
+
+→ 201 {"id":"gwup_...","filename":"report.pdf","size":123,"expires_at":"..."}
 ```
 
-The gateway forwards the bytes to that upstream's own `/upload` route with the upstream credentials and
-returns its response (the staging id). Uploads require at least one of the upstream's `upload_requires_any` tools to be allowed, so a
-read-only upstream cannot be used as a file drop. The route is upstream-agnostic: any server that
-implements `POST /upload` returning `{"id": ...}` works. For HTTP upstreams `upload_url` defaults to the upstream URL with
-`/mcp` replaced by `/upload`; set it explicitly for a different path.
+Files live under the platform cache directory (`$XDG_CACHE_HOME/mcp-gateway/uploads` on Linux) and
+expire after `upload_ttl` (default `15m`). Uploads still require at least one of the upstream's
+`upload_requires_any` tools to be allowed. Because staging is gateway-owned, idle-closing or
+restarting an upstream does not invalidate staged files.
+
+When `call_tool` forwards arguments, it recursively resolves staged upload references:
+`{"$gateway_upload":"gwup_..."}` (and bare `gwup_...` strings, for backwards compatibility) are
+replaced according to the upstream's `upload` policy:
+
+| `upload.mode` | What the upstream tool receives |
+|---|---|
+| `http_upload` | The gateway POSTs the cached file to `upload.url` (or legacy `upload_url`, defaulting to the upstream URL with `/mcp` replaced by `/upload`) with upstream headers, and substitutes the returned `id` |
+| `inline_base64` | Base64 string of the file contents |
+| `inline_text` | UTF-8 file contents (invalid UTF-8 is rejected) |
+| `local_path` | Absolute path of the cached file (for local/shared-filesystem upstreams) |
+
+Upload references are resolved lazily at call time; expired/unknown ids fail the call with a clear
+error.
 
 The neutral `mcp-upload` helper lives in `skills/mcp-upload/`:
 `python3 skills/mcp-upload/scripts/mcp_upload.py --server <upstream> --path FILE`. It reads its own

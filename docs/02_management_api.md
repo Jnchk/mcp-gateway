@@ -155,3 +155,18 @@ best-effort for slow subscribers; on reconnect the client should re-fetch `/api/
 | `422` | config/upstream validation error or failed manual reload |
 | `500` | internal file/IO error |
 | `502` | probe failed to reach upstream |
+
+## 5. Upload staging (business plane)
+
+`POST /upload/<server>?filename=<name>` (business `token`, `max_upload` cap, `upload_requires_any`
+policy) stores the body in the gateway cache (default platform cache dir + `mcp-gateway/uploads`) with
+`upload_ttl` (default 15m), without contacting the upstream. Response `201`:
+
+```json
+{ "id": "gwup_...", "filename": "report.pdf", "size": 123, "expires_at": "..." }
+```
+
+`call_tool` arguments are scanned recursively; `{"$gateway_upload": "gwup_..."}` and bare valid
+`gwup_...` strings resolve through the upstream's upload policy (`upload.mode` / `upload.url`, or
+legacy `upload_url` for `http_upload`; see `docs/00_basic_design.md`). Expired/missing ids fail the
+call. The cache is gateway-owned, so upstream idle close/restart does not invalidate staged files.

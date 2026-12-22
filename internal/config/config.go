@@ -31,10 +31,19 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 
 func (d Duration) Value() time.Duration { return time.Duration(d) }
 
+// UploadPolicy selects how a gateway-staged file is handed to an upstream:
+// http_upload, inline_base64, inline_text or local_path. URL overrides the
+// legacy upload_url for http_upload.
+type UploadPolicy struct {
+	Mode string `json:"mode,omitempty"`
+	URL  string `json:"url,omitempty"`
+}
+
 type Upstream struct {
 	Transport   string            `json:"transport"`
 	URL         string            `json:"url,omitempty"`
 	UploadURL   string            `json:"upload_url,omitempty"`
+	Upload      *UploadPolicy     `json:"upload,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
 	Command     []string          `json:"command,omitempty"`
 	Env         map[string]string `json:"env,omitempty"`
@@ -47,6 +56,22 @@ type Upstream struct {
 	// for this upstream. nil means the default (create_issue/update_issue);
 	// an explicit empty list disables uploads.
 	UploadRequiresAny []string `json:"upload_requires_any,omitempty"`
+}
+
+// EffectiveUpload returns the configured upload mode and target URL. Legacy
+// upload_url implies http_upload when no explicit policy is present.
+func (u Upstream) EffectiveUpload() (mode, target string) {
+	if u.Upload != nil {
+		mode = u.Upload.Mode
+		target = u.Upload.URL
+	}
+	if target == "" {
+		target = u.UploadURL
+	}
+	if mode == "" && target != "" {
+		mode = "http_upload"
+	}
+	return mode, target
 }
 
 // Management configures the separate management listener (API + SSE).
@@ -66,6 +91,7 @@ type Config struct {
 	CallTimeout    Duration            `json:"call_timeout"`
 	SchemaTTL      Duration            `json:"schema_ttl"`
 	MaxUpload      int64               `json:"max_upload"`
+	UploadTTL      Duration            `json:"upload_ttl"`
 	Management     Management          `json:"management"`
 	Servers        map[string]Upstream `json:"servers"`
 }
@@ -122,7 +148,8 @@ func (c *Config) applyDefaults() {
 	// An HTTP upstream that exposes a staging route on the same listener gets
 	// /upload/<name> for free; upload_url overrides it.
 	for name, s := range c.Servers {
-		if s.Transport == "http" && s.UploadURL == "" {
+		explicit := s.Upload != nil && s.Upload.URL != ""
+		if s.Transport == "http" && s.UploadURL == "" && !explicit {
 			if u, err := url.Parse(s.URL); err == nil && u.Host != "" {
 				u.Path = strings.TrimSuffix(strings.TrimSuffix(u.Path, "/"), "/mcp") + "/upload"
 				s.UploadURL = u.String()
@@ -139,6 +166,7 @@ func (c *Config) applyDefaults() {
 		{&c.ConnectTimeout, 10 * time.Second},
 		{&c.CallTimeout, 120 * time.Second},
 		{&c.SchemaTTL, 5 * time.Minute},
+		{&c.UploadTTL, 15 * time.Minute},
 	}
 	for _, d := range defaults {
 		if *d.d <= 0 {
@@ -204,6 +232,25 @@ func (c *Config) Validate() error {
 		default:
 			return fmt.Errorf("server %q: transport must be http or stdio, got %q", name, s.Transport)
 		}
+		if s.Upload != nil {
+			switch s.Upload.Mode {
+			case "", "http_upload", "inline_base64", "inline_text", "local_path":
+			default:
+				return fmt.Errorf("server %q: upload.mode must be http_upload, inline_base64, inline_text or local_path, got %q", name, s.Upload.Mode)
+			}
+			if s.Upload.URL != "" {
+				u, err := url.Parse(s.Upload.URL)
+				if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+					return fmt.Errorf("server %q: upload.url must be an absolute http(s) URL", name)
+				}
+			}
+		}
+		if mode, target := s.EffectiveUpload(); mode == "http_upload" {
+			u, err := url.Parse(target)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return fmt.Errorf("server %q: http_upload requires upload.url or upload_url as an absolute http(s) URL", name)
+			}
+		}
 	}
 	return nil
 }
@@ -253,6 +300,9 @@ func (c *Config) expandEnv() error {
 	for name, s := range c.Servers {
 		s.URL = expand(s.URL)
 		s.UploadURL = expand(s.UploadURL)
+		if s.Upload != nil {
+			s.Upload.URL = expand(s.Upload.URL)
+		}
 		s.CWD = expand(s.CWD)
 		for i := range s.Command {
 			s.Command[i] = expand(s.Command[i])

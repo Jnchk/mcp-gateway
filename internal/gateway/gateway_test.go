@@ -11,6 +11,7 @@ import (
 
 	"github.com/Jnchk/mcp-gateway/internal/config"
 	"github.com/Jnchk/mcp-gateway/internal/registry"
+	"github.com/Jnchk/mcp-gateway/internal/upload"
 )
 
 type fakeSession struct {
@@ -64,8 +65,13 @@ func testRegistry(t *testing.T, call func(string, any) (*mcp.CallToolResult, err
 
 func newClient(t *testing.T, reg *registry.Registry) *mcp.ClientSession {
 	t.Helper()
+	return newClientWithUploads(t, reg, nil)
+}
+
+func newClientWithUploads(t *testing.T, reg *registry.Registry, uploads *upload.Resolver) *mcp.ClientSession {
+	t.Helper()
 	srv := mcp.NewServer(&mcp.Implementation{Name: "gw", Version: "test"}, nil)
-	Register(srv, New(reg))
+	Register(srv, New(reg, uploads))
 
 	ct, st := mcp.NewInMemoryTransports()
 	ss, err := srv.Connect(context.Background(), st, nil)
@@ -157,6 +163,43 @@ func TestCallToolPassesArgsThrough(t *testing.T) {
 	args, ok := gotArgs.(map[string]any)
 	if !ok || args["project"] != "web" || args["limit"] != float64(3) {
 		t.Fatalf("upstream args = %#v", gotArgs)
+	}
+}
+
+func TestCallToolResolvesGatewayUploads(t *testing.T) {
+	var gotArgs any
+	reg := testRegistry(t, func(_ string, args any) (*mcp.CallToolResult, error) {
+		gotArgs = args
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "attached"}}}, nil
+	}, config.Upstream{
+		Transport: "http", URL: "http://h",
+		Upload: &config.UploadPolicy{Mode: "inline_base64"},
+	})
+	store := upload.NewStore(t.TempDir(), time.Minute)
+	staged, err := store.Save("report.txt", strings.NewReader("hello world"), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := upload.NewResolver(store, reg, nil)
+	cs := newClientWithUploads(t, reg, resolver)
+
+	text, isErr := call(t, cs, "call_tool", map[string]any{
+		"server": "red", "tool": "attach",
+		"arguments": map[string]any{
+			"file": map[string]any{upload.PlaceholderKey: staged.ID},
+			"copy": staged.ID,
+		},
+	})
+	if isErr || text != "attached" {
+		t.Fatalf("call_tool = %q (err=%v)", text, isErr)
+	}
+	args, ok := gotArgs.(map[string]any)
+	if !ok {
+		t.Fatalf("upstream args = %#v", gotArgs)
+	}
+	want := "aGVsbG8gd29ybGQ="
+	if args["file"] != want || args["copy"] != want {
+		t.Fatalf("resolved args = %#v", args)
 	}
 }
 

@@ -39,8 +39,9 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatalf("listen = %v", got)
 	}
 	if c.IdleTimeout.Value() != 60*time.Second || c.ConnectTimeout.Value() != 10*time.Second ||
-		c.CallTimeout.Value() != 120*time.Second || c.SchemaTTL.Value() != 5*time.Minute {
-		t.Fatalf("timeouts: %v %v %v %v", c.IdleTimeout, c.ConnectTimeout, c.CallTimeout, c.SchemaTTL)
+		c.CallTimeout.Value() != 120*time.Second || c.SchemaTTL.Value() != 5*time.Minute ||
+		c.UploadTTL.Value() != 15*time.Minute {
+		t.Fatalf("timeouts: %v %v %v %v %v", c.IdleTimeout, c.ConnectTimeout, c.CallTimeout, c.SchemaTTL, c.UploadTTL)
 	}
 }
 
@@ -139,6 +140,56 @@ func TestUploadURLDerivation(t *testing.T) {
 			}
 			if got := c.Servers["a"].UploadURL; got != tc.want {
 				t.Fatalf("upload_url = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUploadPolicy(t *testing.T) {
+	t.Setenv("TEST_UPLOAD_URL", "http://127.0.0.1:9999/upload")
+	body := `{
+	  "upload_ttl": "30m",
+	  "servers": {
+	    "legacy": {"transport": "http", "url": "http://h/mcp"},
+	    "custom": {"transport": "stdio", "command": ["/bin/true"],
+	               "upload": {"mode": "inline_base64"}},
+	    "remote": {"transport": "stdio", "command": ["/bin/true"],
+	               "upload": {"mode": "http_upload", "url": "${TEST_UPLOAD_URL}"}},
+	    "url-override": {"transport": "http", "url": "http://h/mcp",
+	                     "upload_url": "http://old/upload",
+	                     "upload": {"url": "http://new/upload"}}
+	  }
+	}`
+	c, err := Load(write(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.UploadTTL.Value() != 30*time.Minute {
+		t.Fatalf("upload_ttl = %v", c.UploadTTL)
+	}
+	if mode, target := c.Servers["legacy"].EffectiveUpload(); mode != "http_upload" || target != "http://h/upload" {
+		t.Fatalf("legacy effective = %q %q", mode, target)
+	}
+	if mode, _ := c.Servers["custom"].EffectiveUpload(); mode != "inline_base64" {
+		t.Fatalf("custom mode = %q", mode)
+	}
+	if mode, target := c.Servers["remote"].EffectiveUpload(); mode != "http_upload" || target != "http://127.0.0.1:9999/upload" {
+		t.Fatalf("remote effective = %q %q", mode, target)
+	}
+	if mode, target := c.Servers["url-override"].EffectiveUpload(); mode != "http_upload" || target != "http://new/upload" {
+		t.Fatalf("url override effective = %q %q", mode, target)
+	}
+
+	bad := []struct{ name, body, want string }{
+		{"bad mode", `{"servers":{"a":{"transport":"stdio","command":["x"],"upload":{"mode":"ftp"}}}}`, "upload.mode"},
+		{"bad url", `{"servers":{"a":{"transport":"stdio","command":["x"],"upload":{"mode":"http_upload","url":"not-a-url"}}}}`, "upload.url"},
+		{"http mode without target", `{"servers":{"a":{"transport":"stdio","command":["x"],"upload":{"mode":"http_upload"}}}}`, "http_upload requires"},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(write(t, tc.body))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
 	}

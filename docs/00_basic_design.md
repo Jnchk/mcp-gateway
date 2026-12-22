@@ -141,14 +141,27 @@ exist; there is only `gateway_call_tool`. The gateway therefore owns enforcement
 `deny` wins over `allow`; an empty `allow` means "everything not denied". Denial is checked before
 connecting, so a blocked call never opens a connection.
 
-### Staging passthrough (upload)
+### Gateway-local staging (upload)
 
-`POST /upload/<server>?filename=<name>` (MCP token, `max_upload` cap) forwards the body to the
-upstream's own `/upload` route with its configured headers, and returns the upstream response. This
-keeps client-side file staging on the gateway instead of requiring a second direct connection to the
-upstream. For HTTP upstreams `upload_url` defaults to the upstream URL with `/mcp` replaced by
-`/upload`; the helper and skill description live in the `redmine-mcp` repository under
-`docs/gateway-upload/`.
+`POST /upload/<server>?filename=<name>` (MCP token, `max_upload` cap) stores the body in the
+gateway's own cache directory (`$XDG_CACHE_HOME/mcp-gateway/uploads` / platform cache dir) without
+contacting the upstream, and returns `{"id":"gwup_...","filename":...,"size":...,"expires_at":...}`.
+Files expire after `upload_ttl` (default 15m) and are cleaned up in the background. The upstream may
+be stopped or disconnected; staging is independent of upstream lifecycle.
+
+When `call_tool` forwards arguments, the gateway resolves staged upload references recursively:
+`{"$gateway_upload": "gwup_..."}` (and bare `gwup_...` strings for compatibility) are replaced
+according to the upstream's `upload` policy:
+
+| `upload.mode` | Resolution |
+|---|---|
+| `http_upload` | Gateway POSTs the cached file to `upload.url` (or legacy `upload_url`, defaulting to the upstream URL with `/mcp` replaced by `/upload`) with upstream headers and substitutes the returned `id` |
+| `inline_base64` | Base64 of the file bytes |
+| `inline_text` | File bytes as UTF-8 text (rejects invalid UTF-8) |
+| `local_path` | Absolute path of the cached file (for local/shared-filesystem stdio upstreams) |
+
+A missing/expired upload or unconfigured mode fails the call with a clear error. Uploads still
+require at least one `upload_requires_any` tool to be allowed.
 
 ---
 

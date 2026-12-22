@@ -18,8 +18,8 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
-# tokensave state/project indexes, and the management API's atomic config writes.
-ReadWritePaths=%h/.tokensave %h/workspace %h/.config/mcp-gateway
+# tokensave state/project indexes, the management API's atomic config writes, and the upload cache.
+ReadWritePaths=%h/.tokensave %h/workspace %h/.config/mcp-gateway %h/.cache
 
 [Install]
 WantedBy=default.target

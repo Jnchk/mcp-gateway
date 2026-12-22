@@ -58,10 +58,10 @@ journalctl --user -u mcp-gateway -f
   session and arms the 5s→60s backoff.
 - `deny` is checked in `call_tool` before `registry.Call`, so a denied tool never opens a connection.
 - `/status` must stay network-free; it reads `Registry.Snapshot()` only.
-- `POST /upload/<server>` forwards to the upstream's `/upload` with the configured `headers`; it uses
-  the MCP token, the `max_upload` cap, and requires one of the upstream's `upload_requires_any` tools to
-  be allowed. It must never expose upstream credentials to the client, and it must not assume a
-  particular upstream tool set.
+- `POST /upload/<server>` stores files in the gateway cache (`upload_ttl`, `max_upload`, MCP token,
+  `upload_requires_any`) without contacting the upstream. `call_tool` resolves `$gateway_upload`
+  placeholders / bare `gwup_` ids through per-upstream `upload` policy (`http_upload`, `inline_base64`,
+  `inline_text`, `local_path`); it must never expose upstream credentials to the client.
 
 ## Configuration
 
@@ -70,6 +70,9 @@ journalctl --user -u mcp-gateway -f
 - Only `servers` hot-reloads; changing listener/auth/timeout fields sets `restart_required` and
   needs a restart. API writes are atomic and preserve `${ENV}` placeholders; the watcher polls
   every 500 ms by content hash.
+- Upload staging lives in the platform cache dir (default `$XDG_CACHE_HOME/mcp-gateway/uploads`), not in
+  config; `upload.mode` is `http_upload`, `inline_base64`, `inline_text` or `local_path`; legacy
+  `upload_url` implies `http_upload`.
 - `config.json` is never committed; `config.example.json` is. Secrets come from `${ENV}`; an unset
   variable fails startup.
 - Unknown JSON fields are rejected on purpose — a typo should fail at startup, not silently disable a

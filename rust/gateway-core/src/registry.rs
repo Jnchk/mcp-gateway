@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+use rmcp::model::{CallToolResult, JsonObject, Tool};
 use tokio::sync::watch;
 
 use crate::config::{Config, Upstream};
@@ -18,6 +19,12 @@ const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// The slice of a connected upstream session the registry owns.
 #[async_trait]
 pub trait Session: Send + Sync {
+    async fn list_tools(&self) -> Result<Vec<Tool>, String>;
+    async fn call_tool(
+        &self,
+        name: &str,
+        arguments: Option<JsonObject>,
+    ) -> Result<CallToolResult, String>;
     async fn close(&self) -> Result<(), String>;
 }
 
@@ -46,6 +53,8 @@ pub enum RegistryError {
 pub struct RegistryOptions {
     pub idle_timeout: Duration,
     pub connect_timeout: Duration,
+    pub call_timeout: Duration,
+    pub schema_ttl: Duration,
     pub sweep_interval: Duration,
     pub dialer: Dialer,
     pub now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
@@ -56,6 +65,8 @@ impl RegistryOptions {
         Self {
             idle_timeout: Duration::from_secs(60),
             connect_timeout: Duration::from_secs(10),
+            call_timeout: Duration::from_secs(120),
+            schema_ttl: Duration::from_secs(300),
             sweep_interval: Duration::from_secs(5),
             dialer,
             now: Arc::new(SystemTime::now),
@@ -66,6 +77,8 @@ impl RegistryOptions {
         Self {
             idle_timeout: cfg.idle_timeout,
             connect_timeout: cfg.connect_timeout,
+            call_timeout: cfg.call_timeout,
+            schema_ttl: cfg.schema_ttl,
             sweep_interval: Duration::from_secs(5),
             dialer,
             now: Arc::new(SystemTime::now),
@@ -104,6 +117,7 @@ pub struct Snapshot {
     pub name: String,
     pub transport: String,
     pub state: UpstreamState,
+    pub tools: usize,
     pub latency_ms: Option<i64>,
     pub last_ok: Option<SystemTime>,
     pub last_error: Option<String>,
@@ -128,6 +142,8 @@ struct EntryState {
     latency: Option<Duration>,
     backoff: Duration,
     backoff_until: Option<SystemTime>,
+    tools: Option<Vec<Tool>>,
+    tools_at: Option<SystemTime>,
 }
 
 pub struct Registry {
@@ -160,6 +176,8 @@ fn new_entry(name: &str, cfg: &Upstream, now: SystemTime) -> Arc<Entry> {
             latency: None,
             backoff: Duration::ZERO,
             backoff_until: None,
+            tools: None,
+            tools_at: None,
         }),
     })
 }
@@ -320,6 +338,63 @@ impl Registry {
         }
     }
 
+    pub async fn call_tool(
+        &self,
+        name: &str,
+        tool: &str,
+        arguments: Option<JsonObject>,
+    ) -> Result<CallToolResult, RegistryError> {
+        let tool = tool.to_string();
+        let timeout = self.opts.call_timeout;
+        self.with_session(name, move |session| async move {
+            match tokio::time::timeout(timeout, session.call_tool(&tool, arguments)).await {
+                Ok(result) => result,
+                Err(_) => Err("call timeout".to_string()),
+            }
+        })
+        .await
+    }
+
+    /// Return the upstream tool catalog, cached for `schema_ttl`.
+    pub async fn tools(&self, name: &str) -> Result<Vec<Tool>, RegistryError> {
+        let entry = self.lookup(name)?;
+        let now = self.now();
+        {
+            let st = entry.state.lock().unwrap();
+            if let (Some(tools), Some(at)) = (&st.tools, st.tools_at) {
+                if now.duration_since(at).unwrap_or_default() < self.opts.schema_ttl {
+                    return Ok(tools.clone());
+                }
+            }
+        }
+        let tools = self.fetch_tools(name).await?;
+        let mut st = entry.state.lock().unwrap();
+        st.tools = Some(tools.clone());
+        st.tools_at = Some(self.now());
+        Ok(tools)
+    }
+
+    /// Bypass the schema cache, connect if needed and refresh the tool catalog.
+    pub async fn probe(&self, name: &str) -> Result<Vec<Tool>, RegistryError> {
+        let entry = self.lookup(name)?;
+        let tools = self.fetch_tools(name).await?;
+        let mut st = entry.state.lock().unwrap();
+        st.tools = Some(tools.clone());
+        st.tools_at = Some(self.now());
+        Ok(tools)
+    }
+
+    async fn fetch_tools(&self, name: &str) -> Result<Vec<Tool>, RegistryError> {
+        let timeout = self.opts.call_timeout;
+        self.with_session(name, move |session| async move {
+            match tokio::time::timeout(timeout, session.list_tools()).await {
+                Ok(result) => result,
+                Err(_) => Err("list_tools timeout".to_string()),
+            }
+        })
+        .await
+    }
+
     async fn acquire(&self, name: &str) -> Result<(Arc<Entry>, Arc<dyn Session>), RegistryError> {
         let entry = self.lookup(name)?;
         let now = self.now();
@@ -449,6 +524,7 @@ impl Registry {
                 name: name.clone(),
                 transport: entry.cfg.transport.clone(),
                 state: UpstreamState::Unknown,
+                tools: st.tools.as_ref().map(Vec::len).unwrap_or(0),
                 latency_ms: None,
                 last_ok: st.last_ok,
                 last_error: None,
@@ -603,6 +679,18 @@ mod tests {
 
     #[async_trait]
     impl Session for FakeSession {
+        async fn list_tools(&self) -> Result<Vec<Tool>, String> {
+            Ok(vec![])
+        }
+
+        async fn call_tool(
+            &self,
+            _name: &str,
+            _arguments: Option<JsonObject>,
+        ) -> Result<CallToolResult, String> {
+            Ok(CallToolResult::success(vec![]))
+        }
+
         async fn close(&self) -> Result<(), String> {
             self.closed.store(true, Ordering::SeqCst);
             Ok(())
@@ -622,6 +710,7 @@ mod tests {
             transport: "http".into(),
             url: url.into(),
             upload_url: String::new(),
+            upload: None,
             headers: Default::default(),
             command: vec![],
             env: Default::default(),

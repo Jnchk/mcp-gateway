@@ -5,9 +5,12 @@
 //! management plane will land incrementally; `mcp-gateway` is the binary shell.
 
 pub mod config;
+pub mod gateway;
 pub mod registry;
+pub mod session;
 
-pub use config::{Config, ConfigError, Management, Upstream};
+pub use config::{Config, ConfigError, Management, Upstream, UploadPolicy};
+pub use gateway::Gateway;
 pub use registry::{
     DialFuture, Dialer, Registry, RegistryError, RegistryOptions, Session, Snapshot,
     UpstreamState, UpdateDiff,

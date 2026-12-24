@@ -4,7 +4,10 @@ One MCP server in front of several upstream MCP servers. It keeps its own tool c
 connects to an upstream only when that upstream is used, and exposes upstream health to the agent and a
 separate management API/event stream for a GUI.
 
-Design: [`docs/00_basic_design.md`](docs/00_basic_design.md) · Management API: [`docs/02_management_api.md`](docs/02_management_api.md)
+The gateway is implemented in Rust in [`rust/`](rust/). Design:
+[`docs/00_basic_design.md`](docs/00_basic_design.md) · Management API:
+[`docs/02_management_api.md`](docs/02_management_api.md) · TLS/cross-platform notes:
+[`docs/03_platform_tls.md`](docs/03_platform_tls.md)
 
 ## Why
 
@@ -15,29 +18,22 @@ is actually used.
 
 ## Build and test
 
-```bash
-go build ./...
-go test ./...                # unit tests, no network
-go vet ./...
-gofmt -w .
-
-go test ./internal/gateway -run TestCatalogBudget -v   # the token-budget guard
-```
-
-## Rust workspace
-
-`rust/` holds the shared `gateway-api` client, the egui desktop GUI (`gateway-gui`), and the Rust
-gateway crates under development (`gateway-core`, `mcp-gateway`). The Rust gateway is not deployed
-yet; the Go gateway remains the production binary. See [`rust/README.md`](rust/README.md).
-
-Live test against a running `redmine-mcp` (not part of CI):
+The Cargo workspace lives in `rust/`. On Linux, upstream HTTPS/TLS uses system OpenSSL, so building
+needs `pkg-config` and `libssl-dev` (runtime `libssl`); macOS and Windows use their system TLS
+libraries.
 
 ```bash
-./scripts/functional.sh /path/to/redmine-mcp.env
+cd rust
+cargo check --workspace
+cargo test --workspace
+cargo build --release -p mcp-gateway
+cargo run -p gateway-gui          # desktop GUI (optional)
 ```
 
-It builds the binary, starts it on a free port, points it at the upstream from that env file, and
-verifies list/call/deny/status through the real HTTP transport.
+Tests use fake upstreams and an injected dialer; no external network is needed.
+`mcp-gateway/tests/functional.rs` starts the real gateway binary and exercises MCP over HTTP/stdio,
+management API/hot reload/SSE, and all upload modes. `gateway-core/tests/https_native_tls.rs` checks a
+self-signed HTTPS upstream through native-tls.
 
 ## Configure
 
@@ -46,28 +42,29 @@ Copy [`config.example.json`](config.example.json) to `~/.config/mcp-gateway/conf
 
 | Field | Meaning |
 |---|---|
-| `listen` | comma-separated `host:port` list; a non-loopback address requires `token` |
+| `listen` | array of `host:port` addresses (default `127.0.0.1:8930`); a non-loopback address requires `token` |
 | `path` | MCP endpoint, default `/mcp` |
-| `token` | bearer token for the MCP endpoint (empty only on loopback) |
-| `status_token` | bearer token for `GET /status`; empty disables that endpoint |
+| `token` | bearer token for the MCP endpoint and `/upload/<server>` (empty only on loopback) |
 | `idle_timeout` | close an upstream after this long unused (default `60s`) |
 | `connect_timeout` | per-connect deadline (default `10s`) |
 | `call_timeout` | per-tool-call deadline (default `120s`) |
 | `schema_ttl` | tool-catalog cache lifetime (default `5m`) |
-| `max_upload` | cap for `POST /upload/<server>` (default 25 MiB) |
+| `max_upload` | cap for `POST /upload/<server>` in bytes (default 25 MiB) |
 | `upload_ttl` | gateway staging lifetime for uploaded files (default `15m`) |
-| `servers.<name>` | `http` (`url`, `headers`, optional `upload_url`) or `stdio` (`command`, `env`, `cwd`); optional per-upstream `idle_timeout` overrides the global value; optional `upload` policy (`mode`, `url`) |
+| `servers.<name>` | `http` (`url`, `headers`) or `stdio` (`command`, `env`, `cwd`); optional per-upstream `idle_timeout`; optional explicit `upload` policy (`mode`, `url`); optional `upload_requires_any` |
 | `allow` / `deny` | tool name lists (`*` supported); `deny` wins and is checked before connecting |
 | `upload_requires_any` | tools whose permission enables `/upload/<server>`; default `["create_issue","update_issue"]`, use `["write"]` for obsitrace, `[]` disables |
 | `management.listen` / `management.token` | separate management listener for `/api/v1/*` + SSE; disabled when `listen` is empty; `token` is required when enabled |
+
+There is no `status_token` or legacy `upload_url` field. Unknown JSON fields are rejected.
 
 ## Management API and hot reload
 
 The management plane runs on its own listener with its own bearer token (`management.token`,
 distinct from the MCP token). Editing `config.json` (by an agent or a human) is picked up within
 ~500 ms: valid changes reconcile upstreams and bump `config_rev`; invalid changes keep the old
-config and expose `reload_error`. The full HTTP/SSE contract lives in
-[`docs/02_management_api.md`](docs/02_management_api.md).
+config and expose `reload_error`. Changes outside `servers` set `restart_required`. The full
+HTTP/SSE contract lives in [`docs/02_management_api.md`](docs/02_management_api.md).
 
 ## Run
 
@@ -76,12 +73,13 @@ mcp-gateway --config ~/.config/mcp-gateway/config.json             # HTTP
 mcp-gateway --config ~/.config/mcp-gateway/config.json --stdio     # stdio
 ```
 
-`GET /status` (bearer `status_token`) returns:
+`GET /api/v1/status` on the management listener (bearer `management.token`) returns:
 
 ```json
-{"generated_at":"2026-11-17T12:15:44Z","servers":[
+{"generated_at":"2026-12-24T08:15:44Z","config_rev":1,"reload_error":null,
+ "restart_required":false,"servers":[
   {"name":"redmine","transport":"http","state":"up","tools":9,"latency_ms":31,
-   "last_ok":"2026-11-17T12:15:40Z","last_error":null,"retry_in_s":0}]}
+   "last_ok":"2026-12-24T08:15:40Z","last_error":null,"retry_in_s":0}]}
 ```
 
 `state` is `up` (live session), `idle` (used before, now closed), `down` (last attempt failed) or
@@ -93,7 +91,7 @@ mcp-gateway --config ~/.config/mcp-gateway/config.json --stdio     # stdio
 |---|---|
 | `list_servers` | state, tool count, latency, last error per upstream |
 | `list_tools` | compact index (`server`, `q`, `full`); `full=true` returns the JSON Schema |
-| `call_tool` | `server`, `tool`, `arguments` — arguments pass through unchanged |
+| `call_tool` | `server`, `tool`, `arguments` — arguments pass through unchanged (except upload resolution below) |
 
 A result above 256 KiB is truncated with a visible marker. Upstream `IsError` results keep their text
 and gain a `[server/tool]` prefix.
@@ -105,24 +103,26 @@ is needed at upload time:
 
 ```
 POST http://127.0.0.1:8930/upload/<server>?filename=report.pdf
-Authorization: Bearer <token>            # the MCP token, not the status token
+Authorization: Bearer <token>            # the MCP token, not the management token
 Content-Type: application/octet-stream
 
 → 201 {"id":"gwup_...","filename":"report.pdf","size":123,"expires_at":"..."}
 ```
 
-Files live under the platform cache directory (`$XDG_CACHE_HOME/mcp-gateway/uploads` on Linux) and
-expire after `upload_ttl` (default `15m`). Uploads still require at least one of the upstream's
-`upload_requires_any` tools to be allowed. Because staging is gateway-owned, idle-closing or
-restarting an upstream does not invalidate staged files.
+Files live under the platform cache directory: on Linux `$XDG_CACHE_HOME/mcp-gateway/uploads` (or
+`~/.cache/mcp-gateway/uploads`), on macOS `~/Library/Caches/mcp-gateway/uploads`, on Windows
+`%LOCALAPPDATA%\mcp-gateway\uploads`. Directories are private (0700) and files are mode 0600 on Unix.
+Files expire after `upload_ttl` (default `15m`) and are cleaned up in the background. Uploads still
+require at least one of the upstream's `upload_requires_any` tools to be allowed. Because staging is
+gateway-owned, idle-closing or restarting an upstream does not invalidate staged files.
 
 When `call_tool` forwards arguments, it recursively resolves staged upload references:
-`{"$gateway_upload":"gwup_..."}` (and bare `gwup_...` strings, for backwards compatibility) are
-replaced according to the upstream's `upload` policy:
+`{"$gateway_upload":"gwup_..."}` and bare `gwup_...` strings are replaced according to the
+upstream's explicit `upload` policy:
 
 | `upload.mode` | What the upstream tool receives |
 |---|---|
-| `http_upload` | The gateway POSTs the cached file to `upload.url` (or legacy `upload_url`, defaulting to the upstream URL with `/mcp` replaced by `/upload`) with upstream headers, and substitutes the returned `id` |
+| `http_upload` | The gateway POSTs the cached file to the required `upload.url` with upstream headers, existing query parameters plus `filename`, and an `application/octet-stream` body; substitutes the returned JSON `id` |
 | `inline_base64` | Base64 string of the file contents |
 | `inline_text` | UTF-8 file contents (invalid UTF-8 is rejected) |
 | `local_path` | Absolute path of the cached file (for local/shared-filesystem upstreams) |
@@ -139,8 +139,8 @@ document bodies) reference it.
 ## Security
 
 - Upstream credentials live in the config file or its environment; nothing is written back.
-- Three tokens: `token` for MCP, `status_token` for legacy `/status`, and a separate
-  `management.token` for the management API listener.
+- Two tokens: `token` for MCP (including `/upload/<server>`) and a separate `management.token` for
+  the management API listener. Both are compared in constant time.
 - Status endpoints never include expanded credentials; tool arguments are not logged at info level.
 - A gateway makes client-side per-tool permissions impossible (there is only `gateway_call_tool`), so
   put the policy in `allow`/`deny` and keep upstream servers' own read-only modes on.

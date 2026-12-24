@@ -2,11 +2,11 @@
 
 | | |
 |---|---|
-| Status | Draft, ready to implement |
+| Status | Implemented; production on Linux |
 | Purpose | One MCP server in front of N upstream MCP servers |
-| Language | Go **1.26.4**, MCP SDK `github.com/modelcontextprotocol/go-sdk` **v1.8.0** |
-| Transports | stdio and Streamable HTTP (same as `redmine-mcp`) |
-| Management/UI | `docs/02_management_api.md` + future Rust GUI (egui) |
+| Language | Rust **edition 2021**, `rmcp` **3.16**, `reqwest-native-tls` |
+| Transports | stdio and Streamable HTTP |
+| Management/UI | `docs/02_management_api.md` + Rust GUI (`rust/gateway-gui`, egui) |
 | Relation | Sibling project to `redmine-mcp`; shares its config/transport patterns |
 
 ---
@@ -31,7 +31,7 @@ actually used.
 1. One MCP server whose own catalog is tiny (target < 1.5 KB for all of its tools).
 2. Lazy upstream connections: connect on first use, disconnect after an idle timeout.
 3. Full fidelity for tool calls: arguments and results pass through untouched.
-4. Per-upstream status visible to the agent (a tool) and to humans (management API / future GUI).
+4. Per-upstream status visible to the agent (a tool) and to humans (management API / `gateway-gui`).
 5. Per-upstream allow/deny enforced by the gateway, replacing the client-side permissions that a
    gateway makes impossible.
 
@@ -50,23 +50,26 @@ actually used.
 ## 2. Architecture
 
 ```
-cmd/mcp-gateway/main.go        config, MCP server, HTTP/stdio, business + management listeners
-internal/config/               JSON config, ${ENV} expansion, validation
-internal/registry/             upstream table, connections, single-flight, idle close, hot Update
-internal/gateway/              the three tools; schema cache; result passthrough
-internal/status/               status snapshot + legacy HTTP handler
-internal/mgmt/                 hot-reloaded config, management API v1, SSE events
-docs/00_basic_design.md        this file
+rust/gateway-core/src/config.rs   JSON config, ${ENV} expansion, validation
+rust/gateway-core/src/registry.rs upstream table, connections, single-flight, idle close, hot Update
+rust/gateway-core/src/session.rs  stdio/HTTP MCP upstream adapters (native-tls)
+rust/gateway-core/src/gateway.rs  the three MCP tools; schema cache; result passthrough
+rust/gateway-core/src/upload.rs   gateway-local upload staging + lazy resolution
+rust/gateway-core/src/mgmt.rs     hot-reloaded config, management API v1, SSE events
+rust/mcp-gateway/src/main.rs      CLI, MCP server over HTTP/stdio, listeners + wiring
+rust/gateway-api/                 shared management API DTOs/client (GUI)
+rust/gateway-gui/                 egui/eframe desktop GUI
+docs/00_basic_design.md           this file
 ```
 
 Boundaries:
 
-- `internal/registry` knows nothing about MCP tool schemas; it owns connections and calls.
-- `internal/gateway` translates MCP requests into registry calls; it is the only package that
-  imports `mcp`.
-- `internal/status` is read-only over the registry snapshot and imports neither MCP nor tools.
-- `internal/mgmt` owns the raw config, watches/caches it, and serves `/api/v1/*` on the management
-  listener; see `docs/02_management_api.md`.
+- `gateway-core::registry` knows nothing about MCP tool schemas; it owns connections and calls.
+- `gateway-core::gateway` translates MCP requests into registry calls; it is the only module that
+  turns gateway tool requests into upstream calls.
+- `/api/v1/status` is read-only over the registry snapshot and never opens a connection.
+- `gateway-core::mgmt` owns the raw config, watches/caches it, and serves `/api/v1/*` on the
+  management listener; see `docs/02_management_api.md`.
 
 The gateway is a **normal MCP server** from OpenCode's perspective. It is configured once, next to
 the existing servers, and the upstreams disappear from `opencode` config entirely.
@@ -144,24 +147,28 @@ connecting, so a blocked call never opens a connection.
 ### Gateway-local staging (upload)
 
 `POST /upload/<server>?filename=<name>` (MCP token, `max_upload` cap) stores the body in the
-gateway's own cache directory (`$XDG_CACHE_HOME/mcp-gateway/uploads` / platform cache dir) without
-contacting the upstream, and returns `{"id":"gwup_...","filename":...,"size":...,"expires_at":...}`.
-Files expire after `upload_ttl` (default 15m) and are cleaned up in the background. The upstream may
-be stopped or disconnected; staging is independent of upstream lifecycle.
+gateway's own platform cache directory (`$XDG_CACHE_HOME/mcp-gateway/uploads` or `~/.cache/mcp-gateway/uploads`
+on Linux, `~/Library/Caches/mcp-gateway/uploads` on macOS, `%LOCALAPPDATA%\mcp-gateway\uploads` on
+Windows) without contacting the upstream, and returns
+`{"id":"gwup_...","filename":...,"size":...,"expires_at":...}`. Files expire after `upload_ttl`
+(default 15m) and are cleaned up in the background. The upstream may be stopped or disconnected;
+staging is independent of upstream lifecycle.
 
 When `call_tool` forwards arguments, the gateway resolves staged upload references recursively:
-`{"$gateway_upload": "gwup_..."}` (and bare `gwup_...` strings for compatibility) are replaced
-according to the upstream's `upload` policy:
+`{"$gateway_upload": "gwup_..."}` and bare `gwup_...` strings are replaced according to the
+upstream's explicit `upload` policy:
 
 | `upload.mode` | Resolution |
 |---|---|
-| `http_upload` | Gateway POSTs the cached file to `upload.url` (or legacy `upload_url`, defaulting to the upstream URL with `/mcp` replaced by `/upload`) with upstream headers and substitutes the returned `id` |
+| `http_upload` | Gateway POSTs the cached file to the required `upload.url` with upstream headers, preserves existing query params and adds `filename`, sends `application/octet-stream`, and substitutes the returned JSON `id` |
 | `inline_base64` | Base64 of the file bytes |
 | `inline_text` | File bytes as UTF-8 text (rejects invalid UTF-8) |
 | `local_path` | Absolute path of the cached file (for local/shared-filesystem stdio upstreams) |
 
 A missing/expired upload or unconfigured mode fails the call with a clear error. Uploads still
-require at least one `upload_requires_any` tool to be allowed.
+require at least one `upload_requires_any` tool to be allowed. There is no legacy `upload_url`
+field or automatic `/upload` URL derivation; `upload.mode` must be explicit and `http_upload`
+requires `upload.url`.
 
 ---
 
@@ -175,7 +182,6 @@ environment so keys can stay out of the file.
   "listen": ["127.0.0.1:8930"],
   "path": "/mcp",
   "token": "${MCP_GATEWAY_TOKEN}",
-  "status_token": "${MCP_GATEWAY_STATUS_TOKEN}",
   "idle_timeout": "60s",
   "connect_timeout": "10s",
   "call_timeout": "120s",
@@ -208,8 +214,10 @@ Rules:
   serving, and a non-loopback address requires `token`.
 - A `stdio` upstream is spawned on demand and killed after `idle_timeout`; its stderr is copied to
   the gateway log with a `[server]` prefix.
-- Unknown fields are rejected (`DisallowUnknownFields`) so typos fail at startup, not at 3 a.m.
+- Unknown fields are rejected (`serde(deny_unknown_fields)`) so typos fail at startup, not at 3 a.m.
 - A config error aborts startup. An unreachable upstream does not: it becomes `down` in status.
+- `management.listen` + `management.token` run the separate admin plane (`/api/v1/*`); the two
+  bearer tokens are distinct.
 
 ---
 
@@ -228,42 +236,44 @@ Per upstream, keyed by name:
 
 Guarantees:
 
-- At most one session per upstream at any time.
-- No goroutine or child process outlives its session: close cancels the transport and waits.
-- Shutdown (SIGTERM) closes every session before exit.
+- At most one session per upstream.
+- No task or child process outlives its session: close cancels the transport and waits.
+- Shutdown (SIGTERM/SIGINT) closes every session before exit.
 - A dead upstream never blocks calls to healthy ones; each call has its own `call_timeout`.
 
 ---
 
-## 6. Status HTTP endpoint
+## 6. Status endpoint
 
-Legacy read-only endpoint on the business listener with `status_token`. The management plane on its
-own listener supersedes it for the GUI (`/api/v1/status`, `docs/02_management_api.md`).
+Status is served by the management plane on its own listener (`management.listen`) with the
+`management.token`, superseding the removed Go-era `GET /status` endpoint. Full contract:
+`docs/02_management_api.md`.
 
 ```
-GET /status
-Authorization: Bearer <status_token>
+GET /api/v1/status
+Authorization: Bearer <management.token>
 ```
 
 ```json
 {
-  "generated_at": "2026-11-17T11:20:03Z",
+  "generated_at": "2026-12-24T11:20:03Z",
+  "config_rev": 3,
+  "reload_error": null,
+  "restart_required": false,
   "servers": [
     { "name": "redmine", "transport": "http", "state": "up", "tools": 9,
-      "latency_ms": 12, "last_ok": "2026-11-17T11:19:58Z", "last_error": null,
+      "latency_ms": 12, "last_ok": "2026-12-24T11:19:58Z", "last_error": null,
       "retry_in_s": 0 },
     { "name": "reviewboard", "transport": "http", "state": "down", "tools": 0,
       "latency_ms": null, "last_ok": null,
-      "last_error": "connect: dial tcp 127.0.0.1:8910: connect: connection refused" }
+      "last_error": "connect: ... connection refused", "retry_in_s": 3 }
   ]
 }
 ```
 
-- `state` is computed, not polled: `up` means a live session or a successful call within
-  `idle_timeout`; `idle` means a successful call older than that but no failure; `down` means the
-  last attempt failed.
-- Reading `/status` never opens a connection. A separate `?probe=1` (optional, off by default)
-  may ping, for manual debugging.
+- `state` is computed from the registry snapshot, not polled: `up`, `idle`, `down` or `unknown`.
+- Reading status never opens a connection; `POST /api/v1/upstreams/{name}/probe` explicitly
+  connects for manual diagnostics.
 - Errors are strings, already redacted (§8): no headers, no tokens, no request bodies.
 
 ---
@@ -281,8 +291,8 @@ full HTTP/SSE contract is `docs/02_management_api.md`.
 
 - Upstream credentials live only in the config file (600) or its environment; `${VAR}` is resolved
   at startup and never written back.
-- Three tokens: `token` for MCP, `status_token` for legacy `/status`, and `management.token` for
-  the management listener. All compared in constant time.
+- Two tokens: `token` for MCP (including `/upload/<server>`), and `management.token` for
+  the management listener. Both compared in constant time.
 - Status endpoints never include expanded credentials; the raw config API keeps `${ENV}`
   placeholders. Tool arguments are not logged at info level.
 - `list_tools(full)` returns upstream schemas, which are public API surface; `call_tool` never logs
@@ -330,17 +340,21 @@ The gateway's own result sizes are the upstream's; no extra formatting is added 
 ## 11. Testing
 
 - **Registry**: single-flight (two concurrent connects produce one session), idle close, backoff
-  after failure, shutdown closes everything. Fake upstreams via the SDK's in-memory transports for
-  speed, plus one real `stdio` child for process lifecycle.
+  after failure, shutdown closes everything. Fake upstreams via an injected dialer and in-memory
+  sessions, plus real stdio/HTTP adapters in functional tests.
 - **Tools**: passthrough fidelity — arguments arrive byte-identical, text/image content survives,
   `IsError` propagates, truncation marker appears above the cap.
 - **Config**: `${VAR}` expansion, unknown-field rejection, comma-separated `listen`, non-loopback
-  requires a token, deny-before-connect.
-- **Status**: JSON shape, token required, no secrets in errors.
+  requires a token, deny-before-connect, explicit upload policy validation.
+- **Management plane**: auth separation, hot reload/diff semantics, validation failures, file
+  watcher, CRUD/reload/probe, If-Match conflicts, SSE events (`gateway-core::mgmt`).
+- **Upload**: cache save/size/expiry/cleanup, each mode (`http_upload`, `inline_base64`,
+  `inline_text`, `local_path`), lazy resolution, auth/policy gate, upstream headers/query/body.
+- **Functional**: `mcp-gateway/tests/functional.rs` starts the real binary plus fake upstreams and
+  exercises MCP stdio/HTTP, management API/hot reload/SSE, and all upload modes.
 - **Catalog budget**: assert `tools/list` JSON < 1,536 bytes (the regression that protects the
   whole point of the project).
-- **Management plane**: auth separation, hot reload/diff semantics, validation failures, file
-  watcher, CRUD/reload/probe, If-Match conflicts, SSE events (`internal/mgmt`).
+- **TLS**: self-signed HTTPS upstream through native-tls (`gateway-core/tests/https_native_tls.rs`).
 
 ---
 

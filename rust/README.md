@@ -1,19 +1,18 @@
 # Rust workspace
 
-Shared Rust code for the management API client and the future GUI.
+Production `mcp-gateway` implementation on Linux, plus the shared management API client and GUI.
 
 ```
 rust/
   Cargo.toml
-  gateway-api/    # typed DTOs + client for docs/02_management_api.md (shared with the Rust gateway)
+  gateway-api/    # typed DTOs + client for docs/02_management_api.md (shared with the GUI)
   gateway-gui/    # egui/eframe desktop app
-  gateway-core/   # config, registry, MCP tools, rmcp adapters, management API/hot reload
-  mcp-gateway/    # Rust gateway binary (MCP over stdio and Streamable HTTP)
+  gateway-core/   # config, registry, session adapters, MCP tools, upload, management API/hot reload
+  mcp-gateway/    # gateway binary (MCP over stdio and Streamable HTTP, management listener)
 ```
 
-The Go gateway in the repo root remains the production gateway until the Rust gateway reaches
-parity. The Rust gateway crates are developed directly in this workspace and validated by tests
-against the same contract and Go behavior.
+The gateway binary in `mcp-gateway` is the production implementation. The previous Go gateway has been
+retired; there is no compatibility fallback for old Go-only fields (`upload_url`, `status_token`).
 
 ## Build and test
 
@@ -22,9 +21,29 @@ Linux build prerequisite for upstream HTTPS (native-tls/OpenSSL):
 
 ```bash
 cd rust
+cargo check --workspace
 cargo test --workspace
-cargo run -p mcp-gateway -- --config ~/.config/mcp-gateway/config.json --stdio
+cargo build --release -p mcp-gateway
+```
+
+Run the gateway:
+
+```bash
 cargo run -p mcp-gateway -- --config ~/.config/mcp-gateway/config.json
+cargo run -p mcp-gateway -- --config ~/.config/mcp-gateway/config.json --stdio
+```
+
+`cargo test --workspace` includes:
+
+- `gateway-core` unit tests: config validation/env expansion, registry single-flight/backoff/idle,
+  catalog budget, management plane hot reload/CRUD/SSE, upload store/resolver modes.
+- `gateway-core/tests/https_native_tls.rs`: self-signed HTTPS upstream via native-tls.
+- `mcp-gateway/tests/functional.rs`: real gateway binary over stdio + HTTP, management API/hot
+  reload/SSE, and all upload modes with fake upstreams.
+
+Run the GUI:
+
+```bash
 cargo run -p gateway-gui
 ```
 

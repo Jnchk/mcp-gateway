@@ -1,5 +1,5 @@
 //! Rust mcp-gateway: MCP server over stdio or Streamable HTTP.
-//! Management API / hot reload will be added on top of the same core.
+//! Runs the separate management API/hot-reload listener alongside it.
 
 use std::path::PathBuf;
 use std::process::ExitCode;

@@ -1,6 +1,7 @@
 # Cross-platform & TLS plan
 
-Decision date: 2026-12-19. Status: **TLS switch implemented; other cross-platform items pending**.
+Decision date: 2026-12-19. Updated: 2026-12-24. Status: **Linux production uses native-tls;
+cross-platform items pending**.
 
 ## TLS decision: `reqwest-native-tls` (Option A)
 
@@ -12,8 +13,8 @@ Use rmcp's native-tls backend so TLS comes from the host OS:
 | macOS | Apple Security Framework | none beyond Xcode command line tools |
 | Windows | SChannel | none beyond MSVC build tools |
 
-Planned rmcp feature set (replaces the current temporary HTTP-only config; do **not** enable
-rmcp's `reqwest` feature, which pulls `rustls` + `aws-lc-rs` + `cmake`):
+rmcp feature set (do **not** enable rmcp's `reqwest` feature, which pulls `rustls` + `aws-lc-rs` +
+`cmake`):
 
 ```toml
 rmcp = { version = "3.16", default-features = false, features = [
@@ -29,11 +30,10 @@ rmcp = { version = "3.16", default-features = false, features = [
 Rules:
 - No `aws-lc-rs` / `aws-lc-sys` / `cmake` in the dependency tree.
 - Plain `http://` local upstreams keep working as before; `https://` upstreams use system TLS.
-- Add an HTTPS upstream check (self-signed or test TLS server) once enabled.
 
 Implemented:
 - `rust/Cargo.toml` uses the feature set above.
-- `pkg-config` + `libssl-dev` installed on this Linux build host.
+- `pkg-config` + `libssl-dev` installed on this Linux build host; CI installs them on Ubuntu.
 - Verified `cargo tree -p gateway-core` has no `aws-lc*` / `cmake`; `openssl-sys` comes
   through `native-tls` / `hyper-tls` / `tokio-native-tls`.
 - `rust/gateway-core/tests/https_native_tls.rs` starts a self-signed HTTPS MCP server, trusts its
@@ -45,30 +45,26 @@ Rejected alternatives:
 - `rustls + ring`: easiest cross-compile/no system deps, but not system OpenSSL on Linux.
 - system native-tls via openssl vendored: longer builds, avoid unless required.
 
-## Cross-platform gaps (as of this decision)
+## Production status (Linux)
 
-### Go gateway
-- Code cross-compiles cleanly: verified `GOOS=windows GOARCH=amd64 go build/vet ./...` and
-  `GOOS=darwin GOARCH=arm64 go build/vet ./...`.
-- Remaining:
-  - `deploy/` is systemd-only (Linux); need Windows service / macOS launchd or GUI-managed sidecar docs.
-  - `scripts/functional.sh` and docs are bash/Linux-centric.
-  - Windows: file mode `0600` checks in tests, `os.Rename` replace behavior, env-file syntax, config
-    path documentation.
-  - CI matrix has only Ubuntu; add windows-latest / macos-latest build+test.
-  - `skills/mcp-upload` config path defaults to `~/.config`; needs platform config dir on Windows.
+- The Rust gateway (`rust/gateway-core`, `rust/mcp-gateway`) is the production implementation on
+  `home-media`: installed as `~/.me/bin/mcp-gateway` under `systemd --user mcp-gateway.service`.
+- The pre-Rust Go gateway and its tests/scripts have been removed; there is no Go compatibility
+  fallback (`upload_url`, `status_token`, legacy `GET /status` are gone).
+- MCP stdio + Streamable HTTP servers, management API/hot reload/SSE, native TLS, and the fresh
+  gateway-local upload implementation are covered by unit + functional tests.
+
+## Cross-platform gaps
 
 ### Rust gateway (`rust/gateway-core`, `rust/mcp-gateway`)
-- No Unix-only code currently; Tokio + rmcp handle stdio child cleanup per platform.
-- Remaining:
-  - ~~TLS feature switch above~~ — implemented (`reqwest-native-tls`, Linux HTTPS test passing).
-  - `mcp-gateway/src/main.rs` config default path uses only `HOME`/`XDG_CONFIG_HOME`; use a
-    platform config-dir crate aligned with Go's `os.UserConfigDir` (`%AppData%` on Windows,
-    `~/Library/Application Support` on macOS, `~/.config` on Linux).
-  - Signal handling for Ctrl-C/SIGTERM when transports are wired.
-  - Functional gaps independent of OS: MCP transports (stdio/HTTP server), management API,
-    hot reload/SSE, upload.
-  - Tests currently run on Linux only.
+- Tokio + rmcp handle stdio child cleanup per platform, but tests currently run on Linux only.
+- `mcp-gateway/src/main.rs` default config path uses only `HOME`/`XDG_CONFIG_HOME`; use a platform
+  config-dir crate (`%AppData%` on Windows, `~/Library/Application Support` on macOS, `~/.config`
+  on Linux). Upload cache already selects XDG/`~/.cache`, `~/Library/Caches` or `%LOCALAPPDATA%`.
+- Signal handling covers Ctrl-C/SIGTERM on Unix and Ctrl-C on non-Unix; add Windows service / macOS
+  launchd or GUI-managed sidecar docs.
+- Deploy files (`deploy/mcp-gateway.service`) and docs are Linux/systemd-centric.
+- CI runs only Ubuntu; add windows-latest / macos-latest Rust check+test (headless where needed).
 
 ### Rust GUI (`rust/gateway-gui`, `rust/gateway-api`)
 - eframe/winit target deps for Windows/macOS already resolve; not built/tested there yet.
@@ -77,21 +73,21 @@ Rejected alternatives:
   (Windows Credential Manager, macOS Keychain, Linux file/keyring later).
 - Packaging not started: Windows installer, macOS `.app`, Linux binary/desktop entry.
 - `gateway-api` uses `ureq`; management API is local loopback HTTP, so TLS there is not required.
+- GUI feature work still pending: event-stream updates, upstream CRUD, probe, reload, config editing.
+
+### Skills
+- `skills/mcp-upload` client config path defaults to `~/.config` (or `$XDG_CONFIG_HOME`); add
+  platform config dir support on Windows/macOS.
 
 ## Resume checklist
 
-1. Switch rmcp to `reqwest-native-tls`; verify `cargo tree` has no `aws-lc*`/`cmake`; document Linux
-   `pkg-config libssl-dev` requirement; add HTTPS upstream test.
-2. Platform config dir for `mcp-gateway` (Rust) and GUI settings.
-3. GUI `wayland` feature; CI matrix: Rust `cargo check/test` on Linux/macOS/Windows (headless GUI
-   check where possible), Go build/test on all three.
-4. Go cross-platform test fixes (Windows permissions/rename) and deploy docs (Windows service,
-   launchd, or GUI sidecar).
-5. Continue Rust gateway functional milestones from `PROGRESS.md`.
+1. Platform config dir for `mcp-gateway` (Rust) and `mcp-upload` client.
+2. GUI `wayland` feature and remaining GUI features.
+3. CI matrix: Rust `cargo check/test` on Linux/macOS/Windows; deployment docs for Windows/macOS.
+4. Cross-platform tests (path/permission handling) where Linux-only behavior is assumed.
 
 ## Status note
 
-Stage 2 Rust changes and the Go/Rust upload rework were committed and pushed
-(`3b63630`, `52e3d11`). The TLS switch (`reqwest-native-tls`), Linux build prerequisites, HTTPS test
-and this plan document are committed together; the remaining checklist items above are still
-pending.
+Stages 1–3 of the Rust gateway (MCP transports, management API/hot reload/SSE, fresh upload
+staging/resolution) are committed; the Go gateway has been retired and the Rust binary is live on
+Linux. The remaining checklist items above are still pending.

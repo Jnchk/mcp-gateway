@@ -2,39 +2,49 @@
 
 Updated: 2026-12-24
 
+## 当前状态
+
+- **生产扶正已完成**：`home-media` 上运行的 `mcp-gateway` 已切换到 Rust 实现（`rust/mcp-gateway`），
+  安装至 `~/.me/bin/mcp-gateway`，由 `systemd --user mcp-gateway.service` 管理；Go 实现及其测试/脚本已从仓库移除。
+- 业务平面：`127.0.0.1:8930`（`/mcp`、`/upload/<server>`）；管理平面：`127.0.0.1:8931`（`/api/v1/*` + SSE）。
+  旧 Go 兼容 `GET /status` 已移除，状态以 `GET /api/v1/status` 为准。
+- 配置：`~/.config/mcp-gateway/config.json`（600）+ `~/.config/mcp-gateway/env`；`servers` 热加载，其余字段变更标记 `restart_required`。
+  OpenCode 通过远程 MCP `gateway` 使用该网关。
+
 ## 已完成
 
-- Go 网关修复：`upload_url` env 展开、`list_tools` call_timeout、上传字节/query 处理、插件停轮询竞态
-- 双平面上线：业务 `127.0.0.1:8930`（`/mcp`、`/upload`、兼容 `/status`），管理 `127.0.0.1:8931`（`/api/v1/*`）
+- Rust workspace（`rust/`）：
+  - `gateway-api`：管理 API DTO/客户端 + SSE 解析
+  - `gateway-gui`：egui/eframe 状态面板（轮询、刷新、reload）
+  - `gateway-core`：配置解析/校验、registry（懒连接/single-flight/backoff/空闲回收/热更新 diff）、3 个 MCP 工具、rmcp stdio/HTTP 上游适配器（native-tls）、管理平面（ConfigManager、热加载、`/api/v1/*`、SSE）、全新上传实现
+  - `mcp-gateway`：网关二进制，支持 stdio 与 Streamable HTTP MCP 服务、MCP token 鉴权、管理监听 + 热加载、`/upload/<server>` 路由
+- 全新上传实现（不兼容 Go 旧行为）：
+  - `/upload/<server>?filename=...` 仅在网关平台缓存目录暂存（`upload_ttl`、`max_upload`、`upload_requires_any`、MCP token），不接触上游
+  - `call_tool` 惰性递归解析 `{"$gateway_upload":"gwup_..."}` 及裸 `gwup_...` id
+  - 显式 `upload.mode`：`http_upload`（必须显式配置 `upload.url`，携带上游 headers 与 `filename` query，替换返回 JSON `id`）、`inline_base64`、`inline_text`、`local_path`
+  - 无 `upload_url` 遗留字段/自动推导/回退
 - 管理 API v1 + 配置热加载：`config_rev`、`reload_error`、`restart_required`、`If-Match` 409、原子写保留 `${ENV}`、SSE 事件；契约见 `docs/02_management_api.md`
 - 上游级 `idle_timeout`：本地 `rustwright=10m`，`tokensave` 用全局 60s
-- 移除 `plugin/`、`web/`、`docs/01_tui_design.md` 及 CI/文档引用
-- 本地部署：`~/.me/bin/mcp-gateway`，`systemd --user mcp-gateway.service` active；OpenCode 已切换为远程 MCP `gateway`
-- Rust workspace（`rust/`）：
-  - 工具链位于 `~/.me/share/rust`（由 `~/.me/bashrc` 导出）
-  - `gateway-api`：管理 API DTO/客户端/SSE 解析 + 测试
-  - `gateway-gui`：egui/eframe 基础状态面板（轮询、刷新、reload）
-  - `gateway-core`：配置解析/校验、registry（懒连接/single-flight/backoff/空闲回收/热更新 diff）、3 个 MCP 工具、rmcp stdio/HTTP 上游适配器（native-tls）、管理平面（ConfigManager、热加载、`/api/v1/*`、SSE）
-  - `mcp-gateway`：Rust 网关二进制，支持 stdio 与 Streamable HTTP MCP 服务、MCP token 鉴权、管理监听 + 热加载（未部署）
+- native-tls（Linux 系统 OpenSSL）：`reqwest-native-tls`，HTTPS 自签测试通过；见 `docs/03_platform_tls.md`
+- 文档更新：`README.md`、`AGENTS.md`、`docs/00_basic_design.md`、`docs/02_management_api.md`、`docs/03_platform_tls.md`、`rust/README.md`、`skills/mcp-upload/`
 
 ## 下一步
 
-1. Rust 上传：网关缓存、`/upload/<server>`、`$gateway_upload` 解析与 `http_upload` / `inline_base64` / `inline_text` / `local_path`
-2. `gateway-gui`：事件流更新、上游 CRUD、probe、reload、配置编辑
-3. 跨平台收尾：平台配置目录、GUI `wayland` feature、CI 三平台矩阵、Go Windows 测试/部署文档
-4. 通过黑盒/功能测试与 Go 版双跑验证后，再决定是否替换部署
+1. `gateway-gui`：事件流更新、上游 CRUD、probe、reload、配置编辑
+2. 跨平台收尾（见 `docs/03_platform_tls.md`）：平台配置目录、GUI `wayland` feature、CI 三平台矩阵、Windows/macOS 部署文档
+3. 本地提交按需 push 到 `origin/main`
 
 ## 验证命令
 
 ```bash
-go test -race ./... && go vet ./... && gofmt -w .
-
 cd rust
-cargo test --workspace
 cargo check --workspace
+cargo test --workspace
+cargo fmt --all -- --check
 ```
 
 ## 注意
 
-- 线上仍只运行 Go 网关；Rust 网关开发中，不部署。
-- `main` 本地领先 `origin/main`，尚未 push。
+- `/api/v1/status` 与 `list_servers` 不得联网，只读取 registry snapshot。
+- `POST /upload/<server>` 只写网关缓存，不启动/连接上游；`call_tool` 解析失败要返回清晰错误（expired/not found/无 upload 配置）。
+- systemd 单元使用 `ProtectHome=read-only`，写路径通过 `ReadWritePaths=` 授予（`~/.cache`、`~/.config/mcp-gateway`、`~/.tokensave`、`~/workspace`）。

@@ -1,8 +1,9 @@
 //! Core library for the Rust mcp-gateway implementation.
 //!
-//! Starts with config parsing/validation compatible with the Go gateway and the
-//! contract in `docs/02_management_api.md`. Registry, MCP transport and the
-//! management plane will land incrementally; `mcp-gateway` is the binary shell.
+//! Contains config parsing/validation, the upstream registry, MCP tool
+//! handling, gateway-local upload staging, and the management plane described
+//! in `docs/02_management_api.md`. The `mcp-gateway` binary exposes it over
+//! stdio and Streamable HTTP.
 
 pub mod config;
 pub mod gateway;

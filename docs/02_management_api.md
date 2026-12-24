@@ -1,18 +1,18 @@
 # Management Plane & Config Hot Reload (API v1)
 
-Companion to `00_basic_design.md`. This is the contract shared by the Go gateway, the Rust GUI
-(`rust/gateway-api` / `rust/gateway-gui`), and the Rust gateway (`rust/gateway-core` /
-`rust/mcp-gateway`, under development).
+Companion to `00_basic_design.md`. This is the contract shared by the Rust gateway
+(`rust/gateway-core` / `rust/mcp-gateway`) and the Rust GUI (`rust/gateway-api` /
+`rust/gateway-gui`).
 
 ## 1. Two planes
 
 | Plane | Listener | Endpoints | Auth |
 |---|---|---|---|
-| Business MCP | `listen` (default `127.0.0.1:8930`) | `<path>` (`/mcp`), `/upload/<server>`, `/status` (legacy, kept during transition) | `token` (MCP bearer) |
+| Business MCP | `listen` (default `127.0.0.1:8930`) | `<path>` (`/mcp`), `/upload/<server>` | `token` (MCP bearer) |
 | Management | `management.listen` (disabled when empty) | `/api/v1/*` | `management.token` (admin bearer, required whenever `management.listen` is set) |
 
-The management plane is a separate `http.Server` / mux, not a path prefix on the business listener.
-A business `token` cannot call `/api/v1/*`; an admin token cannot call `/mcp`.
+The management plane is a separate listener, not a path prefix on the business listener. A business
+`token` cannot call `/api/v1/*`; an admin token cannot call `/mcp`.
 
 Config example:
 
@@ -20,7 +20,6 @@ Config example:
 {
   "listen": ["127.0.0.1:8930"],
   "token": "${MCP_GATEWAY_TOKEN}",
-  "status_token": "${MCP_GATEWAY_STATUS_TOKEN}",
   "management": {
     "listen": ["127.0.0.1:8931"],
     "token": "${MCP_GATEWAY_ADMIN_TOKEN}"
@@ -40,12 +39,12 @@ Source of truth: `config.json`. It keeps `${ENV}` placeholders; secrets are expa
   unchanged, emit `config.reload_failed`. Re-saving the same invalid bytes does not emit again.
 - `config_rev` starts at `1` for the startup config and increments on every accepted change
   (watcher, API write, or manual reload).
-- Only `servers` is hot-reloadable. Changes to `listen`, `path`, `token`, `status_token`,
-  `management`, timeouts, `schema_ttl`, or `max_upload` set `restart_required: true`; the running
-  process keeps its startup values until restarted.
+- Only `servers` is hot-reloadable. Changes to `listen`, `path`, `token`, `management`, timeouts
+  (`idle_timeout`, `connect_timeout`, `call_timeout`), `schema_ttl`, `max_upload`, or `upload_ttl`
+  set `restart_required: true`; the running process keeps its startup values until restarted.
 - Upstream diff: unchanged entries keep sessions and tool caches; added entries start `unknown`;
   changed entries are retired (old session closes when in-flight calls finish); removed entries
-  disappear from `list_servers`, `/status`, and `/api/v1/*`.
+  disappear from `list_servers` and `/api/v1/*`.
 - API writes validate before touching disk, write atomically (temp file + fsync + rename, keeping
   file mode), then apply immediately. The watcher sees the same hash and skips a second reload.
 - The raw config returned by the API never contains expanded environment secrets.
@@ -74,7 +73,8 @@ Omit it to allow last-writer-wins.
 }
 ```
 
-`servers` uses the same shape as legacy `/status`; reading it is network-free.
+`servers` entries have the same shape as the gateway status snapshot; reading `/api/v1/status` is
+network-free.
 
 ### `GET /api/v1/config`
 
@@ -159,14 +159,18 @@ best-effort for slow subscribers; on reconnect the client should re-fetch `/api/
 ## 5. Upload staging (business plane)
 
 `POST /upload/<server>?filename=<name>` (business `token`, `max_upload` cap, `upload_requires_any`
-policy) stores the body in the gateway cache (default platform cache dir + `mcp-gateway/uploads`) with
+policy) stores the body in the gateway cache (platform cache dir + `mcp-gateway/uploads`) with
 `upload_ttl` (default 15m), without contacting the upstream. Response `201`:
 
 ```json
 { "id": "gwup_...", "filename": "report.pdf", "size": 123, "expires_at": "..." }
 ```
 
+Auth failures return `401`; unknown server/missing or invalid filename return `400`; an upstream
+whose upload policy gate is disabled returns `403`; bodies over `max_upload` return `413`.
+
 `call_tool` arguments are scanned recursively; `{"$gateway_upload": "gwup_..."}` and bare valid
-`gwup_...` strings resolve through the upstream's upload policy (`upload.mode` / `upload.url`, or
-legacy `upload_url` for `http_upload`; see `docs/00_basic_design.md`). Expired/missing ids fail the
-call. The cache is gateway-owned, so upstream idle close/restart does not invalidate staged files.
+`gwup_...` strings resolve through the upstream's explicit upload policy (`upload.mode`, and for
+`http_upload` the required `upload.url`; see `docs/00_basic_design.md`). Expired/missing ids fail
+the call. The cache is gateway-owned, so upstream idle close/restart does not invalidate staged
+files.

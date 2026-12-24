@@ -9,17 +9,20 @@ permissions:
   contents: read
 
 jobs:
-  go:
+  rust:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - name: Linux TLS build deps
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          go-version-file: go.mod
-          cache: true
-      - name: gofmt
-        run: test -z "$(gofmt -l .)"
-      - name: vet
-        run: go vet ./...
+          workspaces: rust
+      - name: check
+        run: cargo check --workspace
       - name: test
-        run: go test -race ./...
+        run: cargo test --workspace

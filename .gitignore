@@ -1,12 +1,3 @@
-# build output
-/mcp-gateway
-/bin/
-
-# test artifacts
-*.test
-*.out
-coverage.*
-
 # local configuration and secrets
 config.json
 *.local.json
@@ -17,3 +8,6 @@ config.json
 
 # rust build output
 /rust/target/
+
+# python bytecode
+__pycache__/

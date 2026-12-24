@@ -1,5 +1,5 @@
 //! Upstream connection registry: lazy connect, single-flight, failure backoff,
-//! idle close and hot-reload reconciliation. Mirrors Go `internal/registry`.
+//! idle close and hot-reload reconciliation.
 
 use std::collections::HashMap;
 use std::future::Future;

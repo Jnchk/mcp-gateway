@@ -102,8 +102,6 @@ pub struct Config {
     pub path: String,
     #[serde(default)]
     pub token: String,
-    #[serde(default)]
-    pub status_token: String,
     #[serde(default = "default_idle", deserialize_with = "de_duration")]
     pub idle_timeout: Duration,
     #[serde(default = "default_connect", deserialize_with = "de_duration")]
@@ -150,7 +148,6 @@ impl Config {
             *entry = expand(entry, &mut missing);
         }
         self.token = expand(&self.token, &mut missing);
-        self.status_token = expand(&self.status_token, &mut missing);
         self.management.token = expand(&self.management.token, &mut missing);
         for entry in &mut self.management.listen {
             *entry = expand(entry, &mut missing);
@@ -408,7 +405,7 @@ fn de_opt_duration<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, 
     }
 }
 
-/// Parses Go-style duration strings such as `60s`, `5m`, `10m`, `500ms`, `1h30m`.
+/// Parses duration strings such as `60s`, `5m`, `10m`, `500ms`, `1h30m`.
 pub fn parse_duration(input: &str) -> Result<Duration, String> {
     let s = input.trim();
     if s.is_empty() {
@@ -459,7 +456,7 @@ mod tests {
     }"#;
 
     #[test]
-    fn defaults_match_go_gateway() {
+    fn defaults() {
         let cfg = parse(MINIMAL.as_bytes()).unwrap();
         assert_eq!(cfg.path, "/mcp");
         assert_eq!(cfg.listen_addrs(), vec!["127.0.0.1:8930"]);

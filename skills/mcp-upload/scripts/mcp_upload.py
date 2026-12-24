@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Stage one local file through mcp-gateway and print the upload id.
+"""Stage one local file in mcp-gateway's cache and print the upload id.
 
-Neutral client: `--server` names any upstream on the gateway that implements the
-`POST /upload` contract and returns `{"id": ...}`. The file is sent to the gateway, which forwards it
-to the upstream with that upstream's credentials, so the client never talks to the upstream directly.
+Neutral client: `--server` names any upstream on the gateway that accepts staged uploads. The file
+is sent only to the gateway's `POST /upload/<server>` route, which stores it in the gateway cache
+without contacting the upstream; the returned id is resolved later during `call_tool` according to
+that upstream's upload policy. The client never talks to the upstream directly or sees its
+credentials.
 
 The client has its own config file, `~/.config/mcp-gateway/client.json`, holding only what a client
 needs: the gateway `url` and the gateway `token`. It never reads the gateway's own config.json, which
@@ -128,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--path", required=True, help="local file to upload")
     ap.add_argument("--server", required=True, help="upstream name as the gateway knows it")
-    ap.add_argument("--filename", help="name the upstream should show (default: the file's basename)")
+    ap.add_argument("--filename", help="filename to record with the staged upload (default: the file's basename)")
     ap.add_argument("--url", help="gateway base URL, e.g. http://127.0.0.1:8930")
     ap.add_argument("--token", help="gateway token; prefer the config or MCP_GATEWAY_TOKEN")
     ap.add_argument("--config", help="path to the client config (default: ~/.config/mcp-gateway/client.json)")

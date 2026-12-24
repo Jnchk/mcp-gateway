@@ -6,11 +6,13 @@
 
 pub mod config;
 pub mod gateway;
+pub mod mgmt;
 pub mod registry;
 pub mod session;
 
 pub use config::{Config, ConfigError, Management, Upstream, UploadPolicy};
 pub use gateway::Gateway;
+pub use mgmt::{AdminError, ConfigManager, ManagerOptions};
 pub use registry::{
     DialFuture, Dialer, Registry, RegistryError, RegistryOptions, Session, Snapshot,
     UpstreamState, UpdateDiff,

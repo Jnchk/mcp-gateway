@@ -6,13 +6,21 @@ license.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+axum.workspace = true
+bytes.workspace = true
+gateway-api.workspace = true
 http.workspace = true
 rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio-stream.workspace = true
+tokio-util.workspace = true
 tokio.workspace = true
 url.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 openssl = "0.10"

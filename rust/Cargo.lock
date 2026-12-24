@@ -151,6 +151,8 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
+ "serde_json",
+ "serde_path_to_error",
  "sync_wrapper",
  "tokio",
  "tower",
@@ -901,6 +903,9 @@ name = "gateway-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
+ "bytes",
+ "gateway-api",
  "http",
  "openssl",
  "rmcp",
@@ -908,6 +913,9 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tower",
  "url",
 ]
 
@@ -1592,6 +1600,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "gateway-core",
+ "reqwest",
  "rmcp",
  "serde_json",
  "tokio",
@@ -3119,6 +3128,7 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

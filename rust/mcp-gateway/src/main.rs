@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Request, State};
 use axum::http::{header, StatusCode};
@@ -11,6 +12,7 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::Router;
 use gateway_core::config::Config;
+use gateway_core::mgmt::{self, ConfigManager, ManagerOptions};
 use gateway_core::{config, gateway::Gateway, registry, session};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{
@@ -131,14 +133,87 @@ fn build_registry(cfg: &Config) -> Arc<registry::Registry> {
     ))
 }
 
-async fn run_stdio(reg: Arc<registry::Registry>, ct: CancellationToken) -> Result<(), String> {
-    let gateway = Gateway::new(Arc::clone(&reg));
-    let running = gateway
-        .serve_with_ct(rmcp::transport::stdio(), ct.child_token())
-        .await
-        .map_err(|e| format!("stdio initialize: {e}"))?;
-    let _ = running.waiting().await;
-    Ok(())
+fn spawn_router_tasks(
+    tasks: &mut tokio::task::JoinSet<Result<(), String>>,
+    listeners: Vec<tokio::net::TcpListener>,
+    router: Router,
+    prefix: impl Into<String>,
+    ct: CancellationToken,
+) {
+    let prefix = prefix.into();
+    for listener in listeners {
+        let router = router.clone();
+        let ct = ct.clone();
+        let prefix = prefix.clone();
+        tasks.spawn(async move {
+            if let Ok(addr) = listener.local_addr() {
+                eprintln!("{prefix} {addr}");
+            }
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move { ct.cancelled_owned().await })
+                .await
+                .map_err(|err| format!("server: {err}"))
+        });
+    }
+}
+
+async fn drain_tasks(tasks: &mut tokio::task::JoinSet<Result<(), String>>) {
+    let drain = async { while tasks.join_next().await.is_some() {} };
+    if tokio::time::timeout(Duration::from_secs(5), drain).await.is_err() {
+        tasks.abort_all();
+    }
+}
+
+async fn run_stdio(
+    cfg: &Config,
+    manager: Arc<ConfigManager>,
+    reg: Arc<registry::Registry>,
+    ct: CancellationToken,
+) -> Result<(), String> {
+    let mgmt_addrs = cfg.management_addrs();
+    let mgmt_listeners = if mgmt_addrs.is_empty() {
+        Vec::new()
+    } else {
+        bind_listeners(&mgmt_addrs).await?
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    if !mgmt_listeners.is_empty() {
+        let router = mgmt::router(Arc::clone(&manager), cfg.management.token.clone());
+        spawn_router_tasks(&mut tasks, mgmt_listeners, router, "management listening", ct.clone());
+    }
+    let reg2 = Arc::clone(&reg);
+    let ct2 = ct.clone();
+    let stdio_fut = async move {
+        let gateway = Gateway::new(Arc::clone(&reg2));
+        let running = gateway
+            .serve_with_ct(rmcp::transport::stdio(), ct2.child_token())
+            .await
+            .map_err(|e| format!("stdio initialize: {e}"))?;
+        let _ = running.waiting().await;
+        Ok::<(), String>(())
+    };
+    let result = if tasks.is_empty() {
+        stdio_fut.await
+    } else {
+        tokio::select! {
+            res = stdio_fut => res,
+            joined = tasks.join_next() => {
+                let err = match joined {
+                    Some(Ok(Err(err))) => Some(err),
+                    Some(Err(err)) => Some(format!("management task: {err}")),
+                    _ => None,
+                };
+                ct.cancel();
+                match err {
+                    Some(err) => Err(err),
+                    None => Ok(()),
+                }
+            }
+        }
+    };
+    ct.cancel();
+    drain_tasks(&mut tasks).await;
+    result
 }
 
 async fn bind_listeners(addrs: &[String]) -> Result<Vec<tokio::net::TcpListener>, String> {
@@ -154,7 +229,12 @@ async fn bind_listeners(addrs: &[String]) -> Result<Vec<tokio::net::TcpListener>
     Ok(listeners)
 }
 
-async fn run_http(cfg: &Config, reg: Arc<registry::Registry>, ct: CancellationToken) -> Result<(), String> {
+async fn run_http(
+    cfg: &Config,
+    manager: Arc<ConfigManager>,
+    reg: Arc<registry::Registry>,
+    ct: CancellationToken,
+) -> Result<(), String> {
     let gateway = Gateway::new(Arc::clone(&reg));
     let session_manager: Arc<LocalSessionManager> = Arc::new(LocalSessionManager::default());
     let service: StreamableHttpService<Gateway, LocalSessionManager> =
@@ -177,22 +257,30 @@ async fn run_http(cfg: &Config, reg: Arc<registry::Registry>, ct: CancellationTo
         ))
     };
 
-    let listeners = bind_listeners(&cfg.listen_addrs()).await?;
+    let business_listeners = bind_listeners(&cfg.listen_addrs()).await?;
+    let mgmt_addrs = cfg.management_addrs();
+    let mgmt_listeners = if mgmt_addrs.is_empty() {
+        Vec::new()
+    } else {
+        bind_listeners(&mgmt_addrs).await?
+    };
     let mut tasks = tokio::task::JoinSet::new();
-    let mcp_path = cfg.path.clone();
-    for listener in listeners {
-        let router = router.clone();
-        let ct = ct.clone();
-        let mcp_path = mcp_path.clone();
-        tasks.spawn(async move {
-            let addr = listener.local_addr().ok();
-            if let Some(addr) = addr {
-                eprintln!("listening on {addr} path={mcp_path}");
-            }
-            axum::serve(listener, router)
-                .with_graceful_shutdown(async move { ct.cancelled_owned().await })
-                .await
-        });
+    spawn_router_tasks(
+        &mut tasks,
+        business_listeners,
+        router,
+        &format!("listening path={}", cfg.path),
+        ct.clone(),
+    );
+    if !mgmt_listeners.is_empty() {
+        let mgmt_router = mgmt::router(Arc::clone(&manager), cfg.management.token.clone());
+        spawn_router_tasks(
+            &mut tasks,
+            mgmt_listeners,
+            mgmt_router,
+            "management listening",
+            ct.clone(),
+        );
     }
 
     let mut first_error: Option<String> = None;
@@ -203,7 +291,7 @@ async fn run_http(cfg: &Config, reg: Arc<registry::Registry>, ct: CancellationTo
                 match joined {
                     Some(Ok(Ok(()))) => break,
                     Some(Ok(Err(err))) => {
-                        first_error = Some(format!("server: {err}"));
+                        first_error = Some(err);
                         break;
                     }
                     Some(Err(err)) => {
@@ -216,7 +304,7 @@ async fn run_http(cfg: &Config, reg: Arc<registry::Registry>, ct: CancellationTo
         }
     }
     ct.cancel();
-    while tasks.join_next().await.is_some() {}
+    drain_tasks(&mut tasks).await;
     match first_error {
         Some(err) => Err(err),
         None => Ok(()),
@@ -244,7 +332,14 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let path = cli.config.unwrap_or_else(default_config_path);
-    let cfg = match config::load(&path) {
+    let raw = match std::fs::read(&path) {
+        Ok(raw) => raw,
+        Err(err) => {
+            eprintln!("configuration {}: {err}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let cfg = match config::parse(&raw) {
         Ok(cfg) => cfg,
         Err(err) => {
             eprintln!("configuration {}: {err}", path.display());
@@ -252,14 +347,22 @@ async fn main() -> ExitCode {
         }
     };
     let reg = build_registry(&cfg);
-    reg.start();
+    let manager = Arc::new(ConfigManager::new(
+        path.clone(),
+        cfg.clone(),
+        raw,
+        Arc::clone(&reg),
+        ManagerOptions::default(),
+    ));
     let ct = CancellationToken::new();
     spawn_signal_task(ct.clone());
+    reg.start();
+    manager.start(ct.clone());
 
     let result = if cli.stdio {
-        run_stdio(Arc::clone(&reg), ct.clone()).await
+        run_stdio(&cfg, Arc::clone(&manager), Arc::clone(&reg), ct.clone()).await
     } else {
-        run_http(&cfg, Arc::clone(&reg), ct.clone()).await
+        run_http(&cfg, Arc::clone(&manager), Arc::clone(&reg), ct.clone()).await
     };
     ct.cancel();
     reg.close().await;

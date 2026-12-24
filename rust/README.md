@@ -18,6 +18,9 @@ and MCP stdio/HTTP transports, all validated by the same black-box contract test
 
 ## Build and test
 
+Linux build prerequisite for upstream HTTPS (native-tls/OpenSSL):
+`pkg-config` and `libssl-dev` (runtime `libssl`).
+
 ```bash
 cd rust
 cargo test --workspace

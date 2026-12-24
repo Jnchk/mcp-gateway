@@ -20,11 +20,20 @@ pub const RESULT_BUDGET: usize = 256 << 10;
 #[derive(Clone)]
 pub struct Gateway {
     registry: Arc<Registry>,
+    uploads: Option<Arc<crate::upload::UploadResolver>>,
 }
 
 impl Gateway {
     pub fn new(registry: Arc<Registry>) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            uploads: None,
+        }
+    }
+
+    pub fn with_uploads(mut self, uploads: Arc<crate::upload::UploadResolver>) -> Self {
+        self.uploads = Some(uploads);
+        self
     }
 
     pub fn registry(&self) -> &Arc<Registry> {
@@ -174,6 +183,15 @@ impl Gateway {
                 "tool {tool:?} is not allowed on server {server:?} by the gateway configuration"
             ));
         }
+        let arguments = match (&self.uploads, arguments) {
+            (Some(uploads), Some(args)) => Some(
+                uploads
+                    .resolve_arguments(server, &args)
+                    .await
+                    .map_err(|err| format!("upload: {err}"))?,
+            ),
+            (_, arguments) => arguments,
+        };
         let result = self
             .registry
             .call_tool(server, tool, arguments)
@@ -513,7 +531,6 @@ mod tests {
         Upstream {
             transport: "http".into(),
             url: "http://h/mcp".into(),
-            upload_url: String::new(),
             upload: None,
             headers: BTreeMap::new(),
             command: vec![],

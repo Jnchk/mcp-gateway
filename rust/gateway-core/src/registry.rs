@@ -709,7 +709,6 @@ mod tests {
         Upstream {
             transport: "http".into(),
             url: url.into(),
-            upload_url: String::new(),
             upload: None,
             headers: Default::default(),
             command: vec![],

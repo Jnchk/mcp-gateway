@@ -53,8 +53,6 @@ pub struct Upstream {
     #[serde(default)]
     pub url: String,
     #[serde(default)]
-    pub upload_url: String,
-    #[serde(default)]
     pub upload: Option<UploadPolicy>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
@@ -93,22 +91,6 @@ impl Upstream {
         }
     }
 
-    /// Effective upload mode and target; legacy upload_url implies http_upload.
-    pub fn effective_upload(&self) -> (String, String) {
-        let mut mode = String::new();
-        let mut target = String::new();
-        if let Some(policy) = &self.upload {
-            mode = policy.mode.clone();
-            target = policy.url.clone();
-        }
-        if target.is_empty() {
-            target = self.upload_url.clone();
-        }
-        if mode.is_empty() && !target.is_empty() {
-            mode = "http_upload".to_string();
-        }
-        (mode, target)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -175,7 +157,6 @@ impl Config {
         }
         for server in self.servers.values_mut() {
             server.url = expand(&server.url, &mut missing);
-            server.upload_url = expand(&server.upload_url, &mut missing);
             if let Some(policy) = &mut server.upload {
                 policy.url = expand(&policy.url, &mut missing);
             }
@@ -207,19 +188,6 @@ impl Config {
         }
         if self.listen.is_empty() {
             self.listen = vec![DEFAULT_LISTEN.to_string()];
-        }
-        for server in self.servers.values_mut() {
-            if !server.upload_url.is_empty() || server.transport != "http" {
-                continue;
-            }
-            if let Ok(mut url) = Url::parse(&server.url) {
-                if url.host().is_some() {
-                    let path = url.path().trim_end_matches('/');
-                    let base = path.strip_suffix("/mcp").unwrap_or(path);
-                    url.set_path(&format!("{base}/upload"));
-                    server.upload_url = url.to_string();
-                }
-            }
         }
         if self.idle_timeout.is_zero() {
             self.idle_timeout = DEFAULT_IDLE;
@@ -314,7 +282,12 @@ impl Config {
             }
             if let Some(policy) = &server.upload {
                 match policy.mode.as_str() {
-                    "" | "http_upload" | "inline_base64" | "inline_text" | "local_path" => {}
+                    "http_upload" | "inline_base64" | "inline_text" | "local_path" => {}
+                    "" => {
+                        return Err(ConfigError::Invalid(format!(
+                            "server {name:?}: upload.mode is required when upload is set"
+                        )));
+                    }
                     other => {
                         return Err(ConfigError::Invalid(format!(
                             "server {name:?}: upload.mode must be http_upload, inline_base64, inline_text or local_path, got {other:?}"
@@ -331,15 +304,9 @@ impl Config {
                         )));
                     }
                 }
-            }
-            let (mode, target) = server.effective_upload();
-            if mode == "http_upload" {
-                let ok = Url::parse(&target)
-                    .map(|u| (u.scheme() == "http" || u.scheme() == "https") && u.host().is_some())
-                    .unwrap_or(false);
-                if !ok {
+                if policy.mode == "http_upload" && policy.url.is_empty() {
                     return Err(ConfigError::Invalid(format!(
-                        "server {name:?}: http_upload requires upload.url or upload_url as an absolute http(s) URL"
+                        "server {name:?}: http_upload requires upload.url as an absolute http(s) URL"
                     )));
                 }
             }
@@ -501,7 +468,6 @@ mod tests {
         assert_eq!(cfg.connect_timeout, Duration::from_secs(10));
         assert_eq!(cfg.call_timeout, Duration::from_secs(120));
         assert_eq!(cfg.schema_ttl, Duration::from_secs(300));
-        assert_eq!(cfg.servers["redmine"].upload_url, "http://127.0.0.1:8888/upload");
     }
 
     #[test]
@@ -582,12 +548,12 @@ mod tests {
     }
 
     #[test]
-    fn upload_policy_parity() {
+    fn upload_policy_is_explicit() {
         std::env::set_var("RS_TEST_UPLOAD_URL", "http://127.0.0.1:9999/upload");
         let body = r#"{
           "upload_ttl": "30m",
           "servers": {
-            "legacy": {"transport": "http", "url": "http://h/mcp"},
+            "plain": {"transport": "http", "url": "http://h/mcp"},
             "inline": {"transport": "stdio", "command": ["x"],
                        "upload": {"mode": "inline_base64"}},
             "remote": {"transport": "stdio", "command": ["x"],
@@ -596,29 +562,25 @@ mod tests {
         }"#;
         let cfg = parse(body.as_bytes()).unwrap();
         assert_eq!(cfg.upload_ttl, Duration::from_secs(1800));
+        assert!(cfg.servers["plain"].upload.is_none());
         assert_eq!(
-            cfg.servers["legacy"].effective_upload(),
-            (
-                "http_upload".to_string(),
-                "http://h/upload".to_string()
-            )
+            cfg.servers["inline"].upload.as_ref().unwrap().mode,
+            "inline_base64"
         );
-        assert_eq!(
-            cfg.servers["inline"].effective_upload().0,
-            "inline_base64".to_string()
-        );
-        assert_eq!(
-            cfg.servers["remote"].effective_upload(),
-            (
-                "http_upload".to_string(),
-                "http://127.0.0.1:9999/upload".to_string()
-            )
-        );
-        let bad = r#"{"servers":{"a":{"transport":"stdio","command":["x"],"upload":{"mode":"ftp"}}}}"#;
-        assert!(parse(bad.as_bytes())
-            .unwrap_err()
-            .to_string()
-            .contains("upload.mode"));
+        let remote = cfg.servers["remote"].upload.as_ref().unwrap();
+        assert_eq!(remote.mode, "http_upload");
+        assert_eq!(remote.url, "http://127.0.0.1:9999/upload");
+
+        let cases = [
+            (r#"{"servers":{"a":{"transport":"stdio","command":["x"],"upload":{"mode":"ftp"}}}}"#, "upload.mode"),
+            (r#"{"servers":{"a":{"transport":"stdio","command":["x"],"upload":{}}}}"#, "upload.mode is required"),
+            (r#"{"servers":{"a":{"transport":"stdio","command":["x"],"upload":{"mode":"http_upload"}}}}"#, "http_upload requires upload.url"),
+            (r#"{"servers":{"a":{"transport":"http","url":"http://h","upload_url":"http://h/upload"}}}"#, "unknown field"),
+        ];
+        for (raw, want) in cases {
+            let err = parse(raw.as_bytes()).unwrap_err().to_string();
+            assert!(err.contains(want), "err = {err:?}, want {want:?}");
+        }
     }
 
     #[test]

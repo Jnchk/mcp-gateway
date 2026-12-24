@@ -6,13 +6,15 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Request, State};
+use axum::extract::{Extension, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
+use axum::routing::post;
 use axum::Router;
 use gateway_core::config::Config;
 use gateway_core::mgmt::{self, ConfigManager, ManagerOptions};
+use gateway_core::upload;
 use gateway_core::{config, gateway::Gateway, registry, session};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{
@@ -168,6 +170,7 @@ async fn run_stdio(
     cfg: &Config,
     manager: Arc<ConfigManager>,
     reg: Arc<registry::Registry>,
+    uploads: Arc<upload::UploadResolver>,
     ct: CancellationToken,
 ) -> Result<(), String> {
     let mgmt_addrs = cfg.management_addrs();
@@ -184,7 +187,7 @@ async fn run_stdio(
     let reg2 = Arc::clone(&reg);
     let ct2 = ct.clone();
     let stdio_fut = async move {
-        let gateway = Gateway::new(Arc::clone(&reg2));
+        let gateway = Gateway::new(Arc::clone(&reg2)).with_uploads(uploads);
         let running = gateway
             .serve_with_ct(rmcp::transport::stdio(), ct2.child_token())
             .await
@@ -233,9 +236,11 @@ async fn run_http(
     cfg: &Config,
     manager: Arc<ConfigManager>,
     reg: Arc<registry::Registry>,
+    store: Arc<upload::Store>,
+    uploads: Arc<upload::UploadResolver>,
     ct: CancellationToken,
 ) -> Result<(), String> {
-    let gateway = Gateway::new(Arc::clone(&reg));
+    let gateway = Gateway::new(Arc::clone(&reg)).with_uploads(uploads);
     let session_manager: Arc<LocalSessionManager> = Arc::new(LocalSessionManager::default());
     let service: StreamableHttpService<Gateway, LocalSessionManager> =
         StreamableHttpService::new(
@@ -247,7 +252,15 @@ async fn run_http(
         );
 
     let path: &'static str = Box::leak(cfg.path.clone().into_boxed_str());
-    let router = Router::new().route_service(path, service);
+    let upload_state = Arc::new(upload::UploadHttpState {
+        store: Arc::clone(&store),
+        registry: Arc::clone(&reg),
+        max_upload: u64::try_from(cfg.max_upload).unwrap_or(0),
+    });
+    let router = Router::new()
+        .route_service(path, service)
+        .route("/upload/{server}", post(upload::upload_handler))
+        .layer(Extension(upload_state));
     let router = if cfg.token.is_empty() {
         router
     } else {
@@ -347,6 +360,18 @@ async fn main() -> ExitCode {
         }
     };
     let reg = build_registry(&cfg);
+    let upload_dir = match upload::default_dir() {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!("upload cache: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let store = Arc::new(upload::Store::new(upload_dir, cfg.upload_ttl));
+    let uploads = Arc::new(upload::UploadResolver::new(
+        Arc::clone(&store),
+        Arc::clone(&reg),
+    ));
     let manager = Arc::new(ConfigManager::new(
         path.clone(),
         cfg.clone(),
@@ -357,12 +382,28 @@ async fn main() -> ExitCode {
     let ct = CancellationToken::new();
     spawn_signal_task(ct.clone());
     reg.start();
+    store.start(ct.clone());
     manager.start(ct.clone());
 
     let result = if cli.stdio {
-        run_stdio(&cfg, Arc::clone(&manager), Arc::clone(&reg), ct.clone()).await
+        run_stdio(
+            &cfg,
+            Arc::clone(&manager),
+            Arc::clone(&reg),
+            Arc::clone(&uploads),
+            ct.clone(),
+        )
+        .await
     } else {
-        run_http(&cfg, Arc::clone(&manager), Arc::clone(&reg), ct.clone()).await
+        run_http(
+            &cfg,
+            Arc::clone(&manager),
+            Arc::clone(&reg),
+            Arc::clone(&store),
+            uploads,
+            ct.clone(),
+        )
+        .await
     };
     ct.cancel();
     reg.close().await;

@@ -243,7 +243,6 @@ async fn https_upstream_works_with_native_tls() -> Result<(), Box<dyn std::error
     let upstream = Upstream {
         transport: "http".into(),
         url: format!("https://localhost:{}/mcp", server.addr.port()),
-        upload_url: String::new(),
         upload: None,
         headers: BTreeMap::new(),
         command: vec![],

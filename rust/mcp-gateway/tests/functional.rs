@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::{HeaderName, HeaderValue};
+use axum::routing::post;
 use axum::Router;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ClientConfig, ContentBlock, ErrorData,
@@ -542,6 +544,290 @@ async fn management_api_hot_reload_and_sse() -> Result<(), Box<dyn std::error::E
         "recovered config was not reloaded"
     );
 
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    upstream_ct.cancel();
+    let _ = upstream_handle.await;
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+async fn call_gateway_echo(
+    client: &rmcp::service::RunningService<rmcp::RoleClient, ClientConfig>,
+    server: &str,
+    arguments: Value,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let params: JsonObject = serde_json::from_value(json!({
+        "server": server,
+        "tool": "echo",
+        "arguments": arguments
+    }))?;
+    let res = client
+        .call_tool(CallToolRequestParams::new("call_tool").with_arguments(params))
+        .await?;
+    assert_ne!(res.is_error, Some(true), "gateway tool error: {:?}", res.content);
+    let text = res.content[0]
+        .as_text()
+        .ok_or("gateway result had no text")?;
+    Ok(serde_json::from_str(&text.text)?)
+}
+
+async fn put_fake_upstream(
+    http: &reqwest::Client,
+    api: &str,
+    upstream_url: &str,
+    policy: Value,
+    headers: Option<Value>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut cfg = json!({
+        "transport": "http",
+        "url": upstream_url,
+        "upload": policy,
+        "allow": ["echo"],
+        "upload_requires_any": ["echo"]
+    });
+    if let Some(headers) = headers {
+        cfg["headers"] = headers;
+    }
+    let resp = http
+        .put(format!("{api}/upstreams/fake"))
+        .header("Authorization", "Bearer admin-secret")
+        .json(&cfg)
+        .send()
+        .await?;
+    assert_eq!(resp.status(), 200, "put fake upstream: {:?}", resp.text().await?);
+    Ok(())
+}
+
+#[derive(Clone)]
+struct UploadSeen(Arc<Mutex<Vec<(String, String, String, Vec<u8>)>>>);
+
+async fn fake_upload_http(
+    axum::extract::State(seen): axum::extract::State<UploadSeen>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::Json<Value> {
+    seen.0.lock().unwrap().push((
+        uri.to_string(),
+        headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string(),
+        headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string(),
+        body.to_vec(),
+    ));
+    axum::Json(json!({"id": "up-42"}))
+}
+
+#[tokio::test]
+async fn upload_cache_and_lazy_resolution_modes() -> Result<(), Box<dyn std::error::Error>> {
+    let (upstream_url, upstream_ct, upstream_handle) = start_fake_upstream().await?;
+    let dir = temp_dir("upload");
+    let business_port = free_port();
+    let mgmt_port = free_port();
+    let business_addr: std::net::SocketAddr = format!("127.0.0.1:{business_port}").parse()?;
+    let mgmt_addr: std::net::SocketAddr = format!("127.0.0.1:{mgmt_port}").parse()?;
+    let cfg = json!({
+        "listen": [format!("127.0.0.1:{business_port}")],
+        "path": "/mcp",
+        "token": "mcp-secret",
+        "upload_ttl": "15m",
+        "management": {
+            "listen": [format!("127.0.0.1:{mgmt_port}")],
+            "token": "admin-secret"
+        },
+        "servers": {
+            "fake": {
+                "transport": "http",
+                "url": upstream_url,
+                "upload": {"mode": "inline_base64"},
+                "allow": ["echo"],
+                "upload_requires_any": ["echo"]
+            }
+        }
+    });
+    let cfg_path = dir.join("config.json");
+    std::fs::write(&cfg_path, serde_json::to_vec_pretty(&cfg)?)?;
+
+    let mut child_cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_mcp-gateway"));
+    child_cmd
+        .arg("--config")
+        .arg(&cfg_path)
+        .env("HOME", &dir)
+        .env("XDG_CACHE_HOME", &dir)
+        .env("LOCALAPPDATA", &dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
+        .kill_on_drop(true);
+    let mut child = child_cmd.spawn()?;
+    wait_port(business_addr).await?;
+    wait_port(mgmt_addr).await?;
+
+    let http = reqwest::Client::builder().no_proxy().build()?;
+    let upload_url = format!("http://{business_addr}/upload/fake");
+    let api = format!("http://{mgmt_addr}/api/v1");
+    let status_url = format!("{api}/status");
+
+    // Auth still applies to /upload.
+    let unauth = http
+        .post(format!("{upload_url}?filename=x.bin"))
+        .body("x")
+        .send()
+        .await?;
+    assert_eq!(unauth.status(), 401);
+
+    // inline_base64: upload stores locally and does not connect the upstream.
+    let staged: Value = http
+        .post(format!("{upload_url}?filename=report.bin"))
+        .header("Authorization", "Bearer mcp-secret")
+        .body("hello upload")
+        .send()
+        .await?
+        .json()
+        .await?;
+    let id = staged["id"].as_str().ok_or("missing id")?.to_string();
+    assert!(id.starts_with("gwup_"));
+    assert_eq!(staged["filename"], "report.bin");
+    assert_eq!(staged["size"], 12);
+    assert!(staged["expires_at"].is_string());
+    let cache_file = dir
+        .join("mcp-gateway")
+        .join("uploads")
+        .join(format!("{id}.bin"));
+    assert_eq!(std::fs::read(&cache_file)?, b"hello upload");
+    let status: Value = http
+        .get(&status_url)
+        .header("Authorization", "Bearer admin-secret")
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(status["servers"][0]["state"], "unknown");
+
+    let transport = StreamableHttpClientTransport::from_config(http_transport(
+        "mcp-secret",
+        format!("http://{business_addr}/mcp"),
+    ));
+    let client = ClientConfig::default().serve(transport).await?;
+    let echo = call_gateway_echo(
+        &client,
+        "fake",
+        json!({"file": {"$gateway_upload": id}, "copy": id}),
+    )
+    .await?;
+    assert_eq!(echo["file"], "aGVsbG8gdXBsb2Fk");
+    assert_eq!(echo["copy"], "aGVsbG8gdXBsb2Fk");
+    let status: Value = http
+        .get(&status_url)
+        .header("Authorization", "Bearer admin-secret")
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(status["servers"][0]["state"], "up");
+
+    // inline_text.
+    put_fake_upstream(
+        &http,
+        &api,
+        &upstream_url,
+        json!({"mode": "inline_text"}),
+        None,
+    )
+    .await?;
+    let staged: Value = http
+        .post(format!("{upload_url}?filename=note.txt"))
+        .header("Authorization", "Bearer mcp-secret")
+        .body("你好 upload".as_bytes().to_vec())
+        .send()
+        .await?
+        .json()
+        .await?;
+    let echo = call_gateway_echo(
+        &client,
+        "fake",
+        json!({"file": {"$gateway_upload": staged["id"]}}),
+    )
+    .await?;
+    assert_eq!(echo["file"], "你好 upload");
+
+    // local_path.
+    put_fake_upstream(
+        &http,
+        &api,
+        &upstream_url,
+        json!({"mode": "local_path"}),
+        None,
+    )
+    .await?;
+    let staged: Value = http
+        .post(format!("{upload_url}?filename=local.bin"))
+        .header("Authorization", "Bearer mcp-secret")
+        .body("local-bytes")
+        .send()
+        .await?
+        .json()
+        .await?;
+    let echo = call_gateway_echo(
+        &client,
+        "fake",
+        json!({"file": {"$gateway_upload": staged["id"]}}),
+    )
+    .await?;
+    let path = echo["file"].as_str().ok_or("missing path")?;
+    assert!(std::path::Path::new(path).is_absolute());
+    assert_eq!(std::fs::read(path)?, b"local-bytes");
+
+    // http_upload: deferred until call_tool; headers/query/body forwarded.
+    let seen = UploadSeen(Arc::new(Mutex::new(Vec::new())));
+    let upload_app = Router::new()
+        .route("/upload", post(fake_upload_http))
+        .with_state(seen.clone());
+    let upload_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let upload_addr = upload_listener.local_addr()?;
+    let upload_handle = tokio::spawn(async move {
+        let _ = axum::serve(upload_listener, upload_app).await;
+    });
+    put_fake_upstream(
+        &http,
+        &api,
+        &upstream_url,
+        json!({"mode": "http_upload", "url": format!("http://{upload_addr}/upload?tenant=a")}),
+        Some(json!({"Authorization": "Bearer upstream-token"})),
+    )
+    .await?;
+    let staged: Value = http
+        .post(format!("{upload_url}?filename=push.txt"))
+        .header("Authorization", "Bearer mcp-secret")
+        .body("push-me")
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert!(seen.0.lock().unwrap().is_empty(), "upload pushed early");
+    let echo = call_gateway_echo(
+        &client,
+        "fake",
+        json!({"file": {"$gateway_upload": staged["id"]}}),
+    )
+    .await?;
+    assert_eq!(echo["file"], "up-42");
+    let seen = seen.0.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    let (uri, auth, ctype, body) = &seen[0];
+    assert!(uri.contains("/upload?") && uri.contains("tenant=a") && uri.contains("filename=push.txt"));
+    assert_eq!(auth, "Bearer upstream-token");
+    assert_eq!(ctype, "application/octet-stream");
+    assert_eq!(body, b"push-me");
+
+    let _ = client.cancel().await;
+    upload_handle.abort();
     let _ = child.kill().await;
     let _ = child.wait().await;
     upstream_ct.cancel();

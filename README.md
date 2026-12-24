@@ -8,7 +8,8 @@ The gateway is implemented in Rust; the workspace lives at the repository root w
 [`crates/`](crates/). Design:
 [`docs/00_basic_design.md`](docs/00_basic_design.md) · Management API:
 [`docs/02_management_api.md`](docs/02_management_api.md) · TLS/cross-platform notes:
-[`docs/03_platform_tls.md`](docs/03_platform_tls.md)
+[`docs/03_platform_tls.md`](docs/03_platform_tls.md) · Deployment:
+[`docs/04_platform_deployment.md`](docs/04_platform_deployment.md)
 
 ## Why
 
@@ -171,9 +172,11 @@ error.
 
 The neutral `mcp-upload` helper lives in `skills/mcp-upload/`:
 `python3 skills/mcp-upload/scripts/mcp_upload.py --server <upstream> --path FILE`. It reads its own
-client config, `~/.config/mcp-gateway/client.json` (`url` + gateway `token` only), so a client machine
-never needs the gateway's `config.json`. Upstream-specific skills (Redmine attachments, Obsidian
-document bodies) reference it.
+client config, `client.json` under the platform config dir (Linux `~/.config/mcp-gateway`, macOS
+`~/Library/Application Support/mcp-gateway`, Windows `%APPDATA%\mcp-gateway`; `url` + gateway `token`
+only), so a client machine never needs the gateway's `config.json`. Upstream-specific skills (Redmine
+attachments, Obsidian document bodies) reference it. Python tests: `python3 -m unittest discover -s
+skills/mcp-upload/tests -v`.
 
 ## Security
 

@@ -95,17 +95,16 @@ Rejected / superseded alternatives:
 - Platform config/cache paths are shared via `gateway-api::paths` (Linux XDG/`~/.config` &
   `~/.cache`, macOS `~/Library/Application Support` & `~/Library/Caches`, Windows `%APPDATA%` &
   `%LOCALAPPDATA%`), with unit tests for all three platforms.
-- Static musl build is Linux-specific; macOS and Windows use the same rustls + ring code with
-  their OS trust stores, but are not built/tested yet.
-- Tokio + rmcp handle stdio child cleanup per platform, but tests currently run on Linux only.
-- Signal handling covers Ctrl-C/SIGTERM on Unix and Ctrl-C on non-Unix; add Windows service / macOS
-  launchd or GUI-managed sidecar docs.
-- Deploy files (`deploy/mcp-gateway.service`) and docs are Linux/systemd-centric.
-- CI runs only Ubuntu; add windows-latest / macos-latest Rust check+test (headless where needed).
+- Cross-platform CI runs `cargo check/test --workspace` on Linux, macOS, and Windows (configured in
+  `.github/workflows/ci.yml`), with the musl static build on Linux.
+- Signal handling covers Ctrl-C/SIGTERM on Unix and Ctrl-C on non-Unix. User-session service
+  templates are in `docs/04_platform_deployment.md` (`deploy/mcp-gateway.service`,
+  `deploy/macos/com.mcp-gateway.plist`, `deploy/windows/*`); packaging/installers are still future
+  work.
 
 ### Rust GUI (`crates/gateway-gui`, `crates/gateway-api`)
-- eframe/winit target deps for Windows/macOS resolve and the GUI uses x11 + wayland on Linux; add
-  windows-latest / macos-latest build/test coverage in CI (headless where needed).
+- eframe/winit target deps for Windows/macOS resolve and the GUI uses x11 + wayland on Linux; CI
+  matrix checks/tests the workspace on Linux, macOS, and Windows (headless, no display launch).
 - Management UI is implemented: status/reload, upstream CRUD + probe, raw config editor, SSE
   auto-refresh, and cross-platform settings (`gateway-api::paths::gui_settings_path`, 0600 on Unix,
   env overrides). Per-OS keychain storage for the admin token is still future hardening.
@@ -113,18 +112,19 @@ Rejected / superseded alternatives:
 - `gateway-api` uses `ureq`; management API is local loopback HTTP, so TLS there is not required.
 
 ### Skills
-- `skills/mcp-upload` client config path defaults to `~/.config` (or `$XDG_CONFIG_HOME`); add
-  platform config dir support on Windows/macOS.
+- `skills/mcp-upload` client config path follows platform config dirs (Linux XDG/`~/.config`,
+  macOS `~/Library/Application Support`, Windows `%APPDATA%`), with Python unit + functional
+  upload tests in `skills/mcp-upload/tests/` run by CI.
 
 ## Resume checklist
 
-1. CI matrix: Rust `cargo check/test` on Linux/macOS/Windows; deployment docs for Windows/macOS.
-2. `mcp-upload` skill client platform config path and cross-platform tests.
-3. Cross-platform tests (path/permission handling) where Linux-only behavior is assumed.
+1. First CI run on GitHub-hosted macOS/Windows (and musl Linux) to validate the configured matrix.
+2. Optional hardening: OS keychain storage for the GUI admin token; GUI/installer packaging.
 
 ## Status note
 
-The gateway now uses rustls + ring with a static musl Linux binary. Stage 1–3 Rust features
-(MCP transports, management API/hot reload/SSE, fresh upload staging/resolution) are committed; the
-Go gateway has been retired and the Rust binary is live on Linux. The remaining checklist items
-above are still pending.
+The gateway uses rustls + ring with a static musl Linux binary; platform config/cache paths, the
+full management GUI (status, upstream CRUD/probe, config editor, SSE, settings), cross-platform skill
+client paths, deployment templates/docs, and a three-OS CI matrix are in place. The Go gateway has
+been retired and the Rust binary is live on Linux. First macOS/Windows CI verification and optional
+packaging/keychain hardening remain.

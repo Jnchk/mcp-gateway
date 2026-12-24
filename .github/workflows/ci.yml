@@ -10,14 +10,20 @@ permissions:
 
 jobs:
   rust:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Linux static build deps
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-musl
+      - name: Add musl target (Linux)
+        if: runner.os == 'Linux'
+        run: rustup target add x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
@@ -25,5 +31,13 @@ jobs:
         run: cargo check --workspace
       - name: test
         run: cargo test --workspace
-      - name: static musl build
+      - name: static musl build (Linux)
+        if: runner.os == 'Linux'
         run: cargo build --release --target x86_64-unknown-linux-musl -p mcp-gateway
+
+  python-skill:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: mcp-upload tests
+        run: python3 -m unittest discover -s skills/mcp-upload/tests -v

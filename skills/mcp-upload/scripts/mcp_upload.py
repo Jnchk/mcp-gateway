@@ -7,9 +7,10 @@ without contacting the upstream; the returned id is resolved later during `call_
 that upstream's upload policy. The client never talks to the upstream directly or sees its
 credentials.
 
-The client has its own config file, `~/.config/mcp-gateway/client.json`, holding only what a client
-needs: the gateway `url` and the gateway `token`. It never reads the gateway's own config.json, which
-carries the upstream credentials.
+The client has its own platform config file (`mcp-gateway/client.json` under the user config dir:
+`$XDG_CONFIG_HOME` / `~/.config` on Linux, `~/Library/Application Support` on macOS,
+`%APPDATA%` on Windows), holding only what a client needs: the gateway `url` and the gateway
+`token`. It never reads the gateway's own config.json, which carries the upstream credentials.
 
 Standard library only; runs on Linux, macOS and Windows.
 
@@ -22,6 +23,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Mapping
 from http.client import HTTPConnection, HTTPSConnection, RemoteDisconnected
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -35,15 +37,44 @@ def message(text: str, code: int) -> int:
     return code
 
 
-def config_path(explicit: str | None) -> Path:
+def config_root(
+    platform_name: str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Return the platform user config root (without the mcp-gateway subdir)."""
+    plat = platform_name if platform_name is not None else sys.platform
+    env = os.environ if env is None else env
+    home_dir = home if home is not None else Path.home()
+    if plat.startswith("win"):
+        appdata = env.get("APPDATA")
+        if appdata and appdata.strip():
+            return Path(appdata).expanduser()
+        return home_dir / "AppData" / "Roaming"
+    if plat == "darwin":
+        return home_dir / "Library" / "Application Support"
+    xdg = env.get("XDG_CONFIG_HOME")
+    if xdg and xdg.strip():
+        return Path(xdg).expanduser()
+    return home_dir / ".config"
+
+
+def config_path_for(
+    explicit: str | None,
+    platform_name: str,
+    env: Mapping[str, str],
+    home: Path,
+) -> Path:
     if explicit:
         return Path(explicit).expanduser()
-    override = os.environ.get("MCP_GATEWAY_CONFIG")
-    if override:
+    override = env.get("MCP_GATEWAY_CONFIG")
+    if override and override.strip():
         return Path(override).expanduser()
-    base = os.environ.get("XDG_CONFIG_HOME")
-    root = Path(base).expanduser() if base else Path.home() / ".config"
-    return root / "mcp-gateway" / "client.json"
+    return config_root(platform_name, env, home) / "mcp-gateway" / "client.json"
+
+
+def config_path(explicit: str | None) -> Path:
+    return config_path_for(explicit, sys.platform, os.environ, Path.home())
 
 
 def load_config(path: Path) -> dict:
@@ -133,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--filename", help="filename to record with the staged upload (default: the file's basename)")
     ap.add_argument("--url", help="gateway base URL, e.g. http://127.0.0.1:8930")
     ap.add_argument("--token", help="gateway token; prefer the config or MCP_GATEWAY_TOKEN")
-    ap.add_argument("--config", help="path to the client config (default: ~/.config/mcp-gateway/client.json)")
+    ap.add_argument("--config", help="path to the client config (default: platform config dir/mcp-gateway/client.json)")
     ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="seconds (default 60)")
     ap.add_argument("--json", action="store_true", help="print the whole response object")
     args = ap.parse_args(argv)

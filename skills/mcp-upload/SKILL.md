@@ -49,7 +49,9 @@ Flags: `--server` (required), `--path` (required), `--filename`, `--url`, `--tok
 
 ## Client config
 
-The client reads its own file, `~/.config/mcp-gateway/client.json` (or `$MCP_GATEWAY_CONFIG`), mode 600:
+The client reads its own platform config file (`mcp-gateway/client.json` under the user config
+dir: `$XDG_CONFIG_HOME` / `~/.config` on Linux, `~/Library/Application Support` on macOS,
+`%APPDATA%` on Windows), mode 600:
 
 ```json
 {

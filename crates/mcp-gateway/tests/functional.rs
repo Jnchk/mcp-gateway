@@ -857,7 +857,12 @@ async fn upload_cache_and_lazy_resolution_modes() -> Result<(), Box<dyn std::err
     assert_eq!(staged["filename"], "report.bin");
     assert_eq!(staged["size"], 12);
     assert!(staged["expires_at"].is_string());
-    let cache_file = dir
+    let cache_root = if cfg!(target_os = "macos") {
+        dir.join("Library").join("Caches")
+    } else {
+        dir.clone()
+    };
+    let cache_file = cache_root
         .join("mcp-gateway")
         .join("uploads")
         .join(format!("{id}.bin"));

@@ -183,11 +183,11 @@ mod tests {
         let get = lookup(&env);
         assert_eq!(
             config_root_for(Platform::Linux, &get).unwrap(),
-            PathBuf::from("/home/alice/.config")
+            PathBuf::from("/home/alice").join(".config")
         );
         assert_eq!(
             cache_root_for(Platform::Linux, &get).unwrap(),
-            PathBuf::from("/home/alice/.cache")
+            PathBuf::from("/home/alice").join(".cache")
         );
     }
 
@@ -198,7 +198,9 @@ mod tests {
         let config = config_root_for(Platform::MacOs, &get).unwrap();
         assert_eq!(
             config,
-            PathBuf::from("/Users/alice/Library/Application Support")
+            PathBuf::from("/Users/alice")
+                .join("Library")
+                .join("Application Support")
         );
         assert_eq!(
             upload_dir_for(Platform::MacOs, &get).unwrap(),

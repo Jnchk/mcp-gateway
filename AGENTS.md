@@ -2,7 +2,7 @@
 
 Rust MCP gateway (`crates/`) fronting several upstream MCP servers. Design:
 `docs/00_basic_design.md`; management API & hot reload: `docs/02_management_api.md`; TLS/cross-platform:
-`docs/03_platform_tls.md`. Usage: `README.md`.
+`docs/03_platform_tls.md`; deployment: `docs/04_platform_deployment.md`; usage: `README.md`.
 
 ## Commands
 
@@ -22,7 +22,8 @@ cargo fmt --all
   `cargo test -p gateway-core concurrent_calls_share_one_connection -v` (single-flight),
   `cargo test -p mcp-gateway --test functional -- --nocapture` (live-style end-to-end checks).
 - Rust toolchain lives in `~/.me/share/rust` (exported by `~/.me/bashrc`).
-- CI runs `cargo check --workspace`, `cargo test --workspace`, and the musl release build on Ubuntu.
+- CI runs `cargo check --workspace` and `cargo test --workspace` on Ubuntu, macOS, and Windows, the
+  musl static build on Ubuntu, and `python3 -m unittest discover -s skills/mcp-upload/tests -v`.
 
 ## Deployment
 

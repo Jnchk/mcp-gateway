@@ -9,18 +9,20 @@ Rust MCP gateway (`crates/`) fronting several upstream MCP servers. Design:
 ```bash
 cargo check --workspace
 cargo test --workspace
-cargo build --release -p mcp-gateway
+cargo build --release --target x86_64-unknown-linux-musl -p mcp-gateway
 cargo fmt --all
 ```
 
-- Linux upstream TLS uses system OpenSSL: build prerequisites are `pkg-config` and `libssl-dev`.
+- TLS is rustls + ring (no OpenSSL). Static Linux builds need
+  `rustup target add x86_64-unknown-linux-musl` and `musl-tools`
+  (`musl-gcc` / `x86_64-linux-musl-gcc` for ring's C code).
 - `cargo test --workspace` includes unit tests with fake sessions/injected dialers and integration
   tests that start fake upstreams plus the real gateway binary on loopback ports.
 - Focused tests: `cargo test -p gateway-core catalog_budget -v` (token-budget guard),
   `cargo test -p gateway-core concurrent_calls_share_one_connection -v` (single-flight),
   `cargo test -p mcp-gateway --test functional -- --nocapture` (live-style end-to-end checks).
 - Rust toolchain lives in `~/.me/share/rust` (exported by `~/.me/bashrc`).
-- CI runs `cargo check --workspace` and `cargo test --workspace` on Ubuntu with `libssl-dev`.
+- CI runs `cargo check --workspace`, `cargo test --workspace`, and the musl release build on Ubuntu.
 
 ## Deployment
 
@@ -29,8 +31,8 @@ cargo fmt --all
 ```bash
 install -Dm644 deploy/mcp-gateway.service ~/.config/systemd/user/mcp-gateway.service
 install -Dm600 deploy/env.example ~/.config/mcp-gateway/env    # then fill the two tokens
-cargo build --release -p mcp-gateway
-install -Dm755 target/release/mcp-gateway ~/.me/bin/mcp-gateway
+cargo build --release --target x86_64-unknown-linux-musl -p mcp-gateway
+install -Dm755 target/x86_64-unknown-linux-musl/release/mcp-gateway ~/.me/bin/mcp-gateway
 systemctl --user daemon-reload && systemctl --user enable --now mcp-gateway
 journalctl --user -u mcp-gateway -f
 ```
@@ -61,6 +63,10 @@ journalctl --user -u mcp-gateway -f
 - HTTP upstreams need the configured `headers` on **every** request. `session::connect` injects them
   into the reqwest client as default headers; dropping them reproduces the "initialize:
   Unauthorized" bug.
+- TLS uses rustls + ring: `rmcp` must stay on `reqwest-tls-no-provider`, `reqwest` on
+  `rustls-no-provider`, and the ring provider must be installed once via
+  `gateway_core::install_crypto_provider()` before building any reqwest client. Never enable
+  rmcp's `reqwest` feature (it pulls `aws-lc-rs` + `cmake`).
 
 ## Registry invariants
 
@@ -111,6 +117,6 @@ journalctl --user -u mcp-gateway -f
 - Unit tests use fake sessions and an injected dialer; no external network.
 - `crates/mcp-gateway/tests/functional.rs` starts fake upstreams and the real `mcp-gateway` binary on
   loopback ports, covering MCP over stdio + HTTP, management API/hot reload/SSE, and upload modes.
-- `crates/gateway-core/tests/https_native_tls.rs` verifies HTTPS upstreams with native-tls via a
-  self-signed test server (Linux).
+- `crates/gateway-core/tests/https_rustls.rs` verifies HTTPS upstreams with rustls + ring using a
+  self-signed test CA trusted via `SSL_CERT_FILE` (Linux); no OpenSSL/dev dependency.
 - Status/summary formatting and the catalog budget are the regression surface for token cost.

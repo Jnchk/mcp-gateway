@@ -176,6 +176,7 @@ async fn assert_gateway_tools(client: &rmcp::service::RunningService<rmcp::RoleC
 
 #[tokio::test]
 async fn http_and_stdio_gateway_serve_mcp_with_auth() -> Result<(), Box<dyn std::error::Error>> {
+    gateway_core::install_crypto_provider();
     let (upstream_url, upstream_ct, upstream_handle) = start_fake_upstream().await?;
     let dir = temp_dir("mcp");
     let port = free_port();
@@ -259,6 +260,7 @@ fn atomic_write(path: &std::path::Path, data: &[u8]) {
 
 #[tokio::test]
 async fn management_api_hot_reload_and_sse() -> Result<(), Box<dyn std::error::Error>> {
+    gateway_core::install_crypto_provider();
     let (upstream_url, upstream_ct, upstream_handle) = start_fake_upstream().await?;
     let dir = temp_dir("mgmt");
     let business_port = free_port();
@@ -627,6 +629,7 @@ async fn fake_upload_http(
 
 #[tokio::test]
 async fn upload_cache_and_lazy_resolution_modes() -> Result<(), Box<dyn std::error::Error>> {
+    gateway_core::install_crypto_provider();
     let (upstream_url, upstream_ct, upstream_handle) = start_fake_upstream().await?;
     let dir = temp_dir("upload");
     let business_port = free_port();

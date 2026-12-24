@@ -13,9 +13,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Linux TLS build deps
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+      - name: Linux static build deps
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
@@ -23,3 +25,5 @@ jobs:
         run: cargo check --workspace
       - name: test
         run: cargo test --workspace
+      - name: static musl build
+        run: cargo build --release --target x86_64-unknown-linux-musl -p mcp-gateway

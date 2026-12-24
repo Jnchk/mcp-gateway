@@ -5,6 +5,20 @@
 //! in `docs/02_management_api.md`. The `mcp-gateway` binary exposes it over
 //! stdio and Streamable HTTP.
 
+use std::sync::Once;
+
+static CRYPTO_PROVIDER: Once = Once::new();
+
+/// Install rustls' ring `CryptoProvider` as the process-wide default once.
+/// Required by reqwest's `rustls-no-provider` feature and rmcp's
+/// `reqwest-tls-no-provider` transport.
+pub fn install_crypto_provider() {
+    CRYPTO_PROVIDER.call_once(|| {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
 pub mod config;
 pub mod gateway;
 pub mod mgmt;

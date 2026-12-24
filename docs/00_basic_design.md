@@ -4,7 +4,7 @@
 |---|---|
 | Status | Implemented; production on Linux |
 | Purpose | One MCP server in front of N upstream MCP servers |
-| Language | Rust **edition 2021**, `rmcp` **3.16**, `reqwest-native-tls` |
+| Language | Rust **edition 2021**, `rmcp` **3.16**, `rustls` + ring (musl static on Linux) |
 | Transports | stdio and Streamable HTTP |
 | Management/UI | `docs/02_management_api.md` + Rust GUI (`crates/gateway-gui`, egui) |
 | Relation | Sibling project to `redmine-mcp`; shares its config/transport patterns |
@@ -53,7 +53,7 @@ actually used.
 Cargo.toml                        workspace root
 crates/gateway-core/src/config.rs   JSON config, ${ENV} expansion, validation
 crates/gateway-core/src/registry.rs upstream table, connections, single-flight, idle close, hot Update
-crates/gateway-core/src/session.rs  stdio/HTTP MCP upstream adapters (native-tls)
+crates/gateway-core/src/session.rs  stdio/HTTP MCP upstream adapters (rustls + ring)
 crates/gateway-core/src/gateway.rs  the three MCP tools; schema cache; result passthrough
 crates/gateway-core/src/upload.rs   gateway-local upload staging + lazy resolution
 crates/gateway-core/src/mgmt.rs     hot-reloaded config, management API v1, SSE events
@@ -355,7 +355,7 @@ The gateway's own result sizes are the upstream's; no extra formatting is added 
   exercises MCP stdio/HTTP, management API/hot reload/SSE, and all upload modes.
 - **Catalog budget**: assert `tools/list` JSON < 1,536 bytes (the regression that protects the
   whole point of the project).
-- **TLS**: self-signed HTTPS upstream through native-tls (`gateway-core/tests/https_native_tls.rs`).
+- **TLS**: HTTPS upstream through rustls + ring (`crates/gateway-core/tests/https_rustls.rs`).
 
 ---
 

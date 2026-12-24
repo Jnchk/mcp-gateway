@@ -369,6 +369,7 @@ pub struct UploadResolver {
 
 impl UploadResolver {
     pub fn new(store: Arc<Store>, registry: Arc<Registry>) -> Self {
+        crate::install_crypto_provider();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .build()

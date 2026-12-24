@@ -16,7 +16,7 @@ Updated: 2026-12-24
 - Rust 项目结构：仓库根为 Cargo workspace（`Cargo.toml`/`Cargo.lock`），所有 crate 位于 `crates/`：
   - `gateway-api`：管理 API DTO/客户端 + SSE 解析
   - `gateway-gui`：egui/eframe 状态面板（轮询、刷新、reload）
-  - `gateway-core`：配置解析/校验、registry（懒连接/single-flight/backoff/空闲回收/热更新 diff）、3 个 MCP 工具、rmcp stdio/HTTP 上游适配器（native-tls）、管理平面（ConfigManager、热加载、`/api/v1/*`、SSE）、全新上传实现
+  - `gateway-core`：配置解析/校验、registry（懒连接/single-flight/backoff/空闲回收/热更新 diff）、3 个 MCP 工具、rmcp stdio/HTTP 上游适配器（rustls + ring）、管理平面（ConfigManager、热加载、`/api/v1/*`、SSE）、全新上传实现
   - `mcp-gateway`：网关二进制，支持 stdio 与 Streamable HTTP MCP 服务、MCP token 鉴权、管理监听 + 热加载、`/upload/<server>` 路由
 - 全新上传实现（不兼容 Go 旧行为）：
   - `/upload/<server>?filename=...` 仅在网关平台缓存目录暂存（`upload_ttl`、`max_upload`、`upload_requires_any`、MCP token），不接触上游
@@ -25,7 +25,8 @@ Updated: 2026-12-24
   - 无 `upload_url` 遗留字段/自动推导/回退
 - 管理 API v1 + 配置热加载：`config_rev`、`reload_error`、`restart_required`、`If-Match` 409、原子写保留 `${ENV}`、SSE 事件；契约见 `docs/02_management_api.md`
 - 上游级 `idle_timeout`：本地 `rustwright=10m`，`tokensave` 用全局 60s
-- native-tls（Linux 系统 OpenSSL）：`reqwest-native-tls`，HTTPS 自签测试通过；见 `docs/03_platform_tls.md`
+- TLS：`rustls + ring`（不再依赖 OpenSSL/native-tls），Linux 生产二进制为 musl 静态链接（stripped static-pie，约 11.3 MB）；HTTPS 自签测试通过，见 `docs/03_platform_tls.md`
+- 静态构建：`rustup target add x86_64-unknown-linux-musl` + `musl-tools`，`cargo build --release --target x86_64-unknown-linux-musl -p mcp-gateway`
 - 文档更新：`README.md`、`AGENTS.md`、`docs/00_basic_design.md`、`docs/02_management_api.md`、`docs/03_platform_tls.md`、`skills/mcp-upload/`
 
 ## 下一步

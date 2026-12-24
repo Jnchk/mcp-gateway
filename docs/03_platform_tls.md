@@ -1,62 +1,99 @@
 # Cross-platform & TLS plan
 
-Decision date: 2026-12-19. Updated: 2026-12-24. Status: **Linux production uses native-tls;
-cross-platform items pending**.
+Decision updated: 2026-12-24. Status: **Linux production uses rustls + ring with a static musl
+binary; cross-platform items pending**. The earlier native-tls decision (2026-12-19) is superseded.
 
-## TLS decision: `reqwest-native-tls` (Option A)
+## TLS decision: rustls + ring + musl static (Linux)
 
-Use rmcp's native-tls backend so TLS comes from the host OS:
+TLS is implemented in Rust with `rustls` **0.23** and the **ring** crypto provider. Linux production
+binaries are statically linked against musl, so there is no OpenSSL/`libssl` runtime dependency.
 
-| OS | TLS backend | Build/runtime requirement |
-|---|---|---|
-| Linux | OpenSSL | `pkg-config` + `libssl-dev` at build time; `libssl` at runtime |
-| macOS | Apple Security Framework | none beyond Xcode command line tools |
-| Windows | SChannel | none beyond MSVC build tools |
-
-rmcp feature set (do **not** enable rmcp's `reqwest` feature, which pulls `rustls` + `aws-lc-rs` +
-`cmake`):
+Workspace feature set (do **not** enable rmcp's `reqwest` feature, which pulls
+`rustls` + `aws-lc-rs` + `cmake`):
 
 ```toml
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rmcp = { version = "3.16", default-features = false, features = [
   "base64",
   "client",
   "server",
   "transport-child-process",
   "transport-streamable-http-client-reqwest",
-  "reqwest-native-tls",
+  "reqwest-tls-no-provider",
 ] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 ```
 
 Rules:
-- No `aws-lc-rs` / `aws-lc-sys` / `cmake` in the dependency tree.
-- Plain `http://` local upstreams keep working as before; `https://` upstreams use system TLS.
+- No `aws-lc-rs` / `aws-lc-sys` / `cmake` and no `native-tls` / `openssl-sys` in the production
+  dependency tree.
+- `reqwest` uses `rustls-no-provider`, so no crypto provider is built in. The ring provider is
+  installed once process-wide via `gateway_core::install_crypto_provider()` before any reqwest
+  client is constructed (`mcp-gateway` starts with it; `session::connect` and
+  `UploadResolver::new` also call it for library/test use).
+- Certificate verification uses `rustls-platform-verifier` / the platform trust store. On Linux it
+  reads system roots via `rustls-native-certs` and honors `SSL_CERT_FILE` / `SSL_CERT_DIR`; macOS
+  and Windows use their OS trust stores.
+- Plain `http://` local upstreams keep working; `https://` upstreams use rustls.
 
-Implemented:
-- `Cargo.toml` (workspace root) uses the feature set above.
-- `pkg-config` + `libssl-dev` installed on this Linux build host; CI installs them on Ubuntu.
-- Verified `cargo tree -p gateway-core` has no `aws-lc*` / `cmake`; `openssl-sys` comes
-  through `native-tls` / `hyper-tls` / `tokio-native-tls`.
-- `crates/gateway-core/tests/https_native_tls.rs` starts a self-signed HTTPS MCP server, trusts its
-  cert only in the test process via `SSL_CERT_FILE`, and verifies `session::connect`,
-  `list_tools` and `call_tool` over HTTPS (Linux only; macOS/Windows rely on their system trust
-  stores and need their own CI coverage).
+## Build (Linux static binary)
 
-Rejected alternatives:
-- `rustls + ring`: easiest cross-compile/no system deps, but not system OpenSSL on Linux.
-- system native-tls via openssl vendored: longer builds, avoid unless required.
+Prerequisites on Debian/Ubuntu:
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+sudo apt-get install -y musl-tools    # provides musl-gcc / x86_64-linux-musl-gcc for ring's C code
+```
+
+Build:
+
+```bash
+cargo build --release --target x86_64-unknown-linux-musl -p mcp-gateway
+# output: target/x86_64-unknown-linux-musl/release/mcp-gateway
+```
+
+The release profile (`lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`) produces a stripped
+static-pie ELF. Measured size on this host:
+
+| Build | Size |
+|---|---:|
+| musl static + rustls + ring (current production) | 11,335,264 bytes ≈ **10.8 MiB** |
+| glibc dynamic + native-tls/OpenSSL (old production) | 9,634,280 bytes ≈ **9.2 MiB** |
+| glibc static + native-tls/OpenSSL (superseded experiment) | 18,008,984 bytes ≈ **17.2 MiB** |
+
+The static musl build is larger than the old dynamic binary but is self-contained; it is much
+smaller than statically linking OpenSSL.
+
+## Tests
+
+- `crates/gateway-core/tests/https_rustls.rs` runs a rustls HTTPS MCP test server with a test CA
+  and leaf certificate, trusts the CA only in the test process via `SSL_CERT_FILE`, and verifies
+  `session::connect`, `list_tools` and `call_tool` over HTTPS. The test server also uses rustls +
+  ring; OpenSSL is not a dev-dependency.
+- `cargo test --workspace` covers config, registry, MCP tools, management API/hot reload/SSE,
+  upload modes, HTTPS, and functional stdio/HTTP runs.
+
+Rejected / superseded alternatives:
+- `native-tls` (system OpenSSL on Linux): smaller dynamic binary, but requires `libssl` at
+  runtime; static OpenSSL is ~17.2 MiB.
+- `rustls + aws-lc-rs`: pulls `aws-lc-rs` / `aws-lc-sys` and CMake; not used.
+- `native-tls` with vendored OpenSSL for static builds: larger and slower to build.
 
 ## Production status (Linux)
 
 - The Rust gateway (`crates/gateway-core`, `crates/mcp-gateway`) is the production implementation on
-  `home-media`: installed as `~/.me/bin/mcp-gateway` under `systemd --user mcp-gateway.service`.
+  `home-media`: static musl binary installed as `~/.me/bin/mcp-gateway` under
+  `systemd --user mcp-gateway.service`.
 - The pre-Rust Go gateway and its tests/scripts have been removed; there is no Go compatibility
   fallback (`upload_url`, `status_token`, legacy `GET /status` are gone).
-- MCP stdio + Streamable HTTP servers, management API/hot reload/SSE, native TLS, and the fresh
+- MCP stdio + Streamable HTTP servers, management API/hot reload/SSE, rustls HTTPS, and the fresh
   gateway-local upload implementation are covered by unit + functional tests.
 
 ## Cross-platform gaps
 
 ### Rust gateway (`crates/gateway-core`, `crates/mcp-gateway`)
+- Static musl build is Linux-specific; macOS and Windows use the same rustls + ring code with
+  their OS trust stores, but are not built/tested yet.
 - Tokio + rmcp handle stdio child cleanup per platform, but tests currently run on Linux only.
 - `crates/mcp-gateway/src/main.rs` default config path uses only `HOME`/`XDG_CONFIG_HOME`; use a platform
   config-dir crate (`%AppData%` on Windows, `~/Library/Application Support` on macOS, `~/.config`
@@ -88,6 +125,7 @@ Rejected alternatives:
 
 ## Status note
 
-Stages 1–3 of the Rust gateway (MCP transports, management API/hot reload/SSE, fresh upload
-staging/resolution) are committed; the Go gateway has been retired and the Rust binary is live on
-Linux. The remaining checklist items above are still pending.
+The gateway now uses rustls + ring with a static musl Linux binary. Stage 1–3 Rust features
+(MCP transports, management API/hot reload/SSE, fresh upload staging/resolution) are committed; the
+Go gateway has been retired and the Rust binary is live on Linux. The remaining checklist items
+above are still pending.

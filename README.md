@@ -28,21 +28,28 @@ crates/gateway-core/   # config, registry, session adapters, MCP tools, upload, 
 crates/mcp-gateway/    # gateway binary (MCP over stdio and Streamable HTTP + management listener)
 ```
 
-On Linux, upstream HTTPS/TLS uses system OpenSSL, so building needs `pkg-config` and `libssl-dev`
-(runtime `libssl`); macOS and Windows use their system TLS libraries.
+The gateway uses **rustls + ring** (no OpenSSL runtime dependency). Linux production binaries are
+statically linked with musl; building the static Linux binary needs the musl Rust target and a musl C
+compiler for ring:
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+sudo apt-get install -y musl-tools    # provides musl-gcc / x86_64-linux-musl-gcc
+```
 
 ```bash
 cargo check --workspace
 cargo test --workspace
-cargo build --release -p mcp-gateway
+cargo build --release --target x86_64-unknown-linux-musl -p mcp-gateway
+# static binary: target/x86_64-unknown-linux-musl/release/mcp-gateway
 cargo run -p gateway-gui          # desktop GUI (optional)
 ```
 
 Tests use fake upstreams and an injected dialer; no external network is needed.
 `crates/mcp-gateway/tests/functional.rs` starts the real gateway binary and exercises MCP over
 HTTP/stdio, management API/hot reload/SSE, and all upload modes.
-`crates/gateway-core/tests/https_native_tls.rs` checks a self-signed HTTPS upstream through
-native-tls.
+`crates/gateway-core/tests/https_rustls.rs` checks an HTTPS upstream with rustls + ring using a
+self-signed test CA trusted only in the test process via `SSL_CERT_FILE`.
 
 ## Configure
 

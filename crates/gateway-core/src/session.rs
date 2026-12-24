@@ -90,6 +90,7 @@ where
 
 /// Connect to one upstream over its configured transport.
 pub async fn connect(upstream: &Upstream) -> Result<Arc<dyn Session>, String> {
+    crate::install_crypto_provider();
     match upstream.transport.as_str() {
         "http" => {
             let mut headers = HashMap::new();

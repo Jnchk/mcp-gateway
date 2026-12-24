@@ -326,6 +326,7 @@ async fn run_http(
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    gateway_core::install_crypto_provider();
     let cli = match parse_args(std::env::args().skip(1)) {
         Ok(cli) => cli,
         Err(err) => {

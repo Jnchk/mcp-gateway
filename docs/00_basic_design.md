@@ -6,7 +6,7 @@
 | Purpose | One MCP server in front of N upstream MCP servers |
 | Language | Rust **edition 2021**, `rmcp` **3.16**, `reqwest-native-tls` |
 | Transports | stdio and Streamable HTTP |
-| Management/UI | `docs/02_management_api.md` + Rust GUI (`rust/gateway-gui`, egui) |
+| Management/UI | `docs/02_management_api.md` + Rust GUI (`crates/gateway-gui`, egui) |
 | Relation | Sibling project to `redmine-mcp`; shares its config/transport patterns |
 
 ---
@@ -50,16 +50,17 @@ actually used.
 ## 2. Architecture
 
 ```
-rust/gateway-core/src/config.rs   JSON config, ${ENV} expansion, validation
-rust/gateway-core/src/registry.rs upstream table, connections, single-flight, idle close, hot Update
-rust/gateway-core/src/session.rs  stdio/HTTP MCP upstream adapters (native-tls)
-rust/gateway-core/src/gateway.rs  the three MCP tools; schema cache; result passthrough
-rust/gateway-core/src/upload.rs   gateway-local upload staging + lazy resolution
-rust/gateway-core/src/mgmt.rs     hot-reloaded config, management API v1, SSE events
-rust/mcp-gateway/src/main.rs      CLI, MCP server over HTTP/stdio, listeners + wiring
-rust/gateway-api/                 shared management API DTOs/client (GUI)
-rust/gateway-gui/                 egui/eframe desktop GUI
-docs/00_basic_design.md           this file
+Cargo.toml                        workspace root
+crates/gateway-core/src/config.rs   JSON config, ${ENV} expansion, validation
+crates/gateway-core/src/registry.rs upstream table, connections, single-flight, idle close, hot Update
+crates/gateway-core/src/session.rs  stdio/HTTP MCP upstream adapters (native-tls)
+crates/gateway-core/src/gateway.rs  the three MCP tools; schema cache; result passthrough
+crates/gateway-core/src/upload.rs   gateway-local upload staging + lazy resolution
+crates/gateway-core/src/mgmt.rs     hot-reloaded config, management API v1, SSE events
+crates/mcp-gateway/src/main.rs      CLI, MCP server over HTTP/stdio, listeners + wiring
+crates/gateway-api/                 shared management API DTOs/client (GUI)
+crates/gateway-gui/                 egui/eframe desktop GUI
+docs/00_basic_design.md             this file
 ```
 
 Boundaries:
@@ -282,7 +283,7 @@ Authorization: Bearer <management.token>
 
 The TUI plugin and web badge were removed. The management listener serves `/api/v1/*` on a separate
 port with a separate `management.token`: status, config/upstreams CRUD, probe, manual reload and SSE
-events. The intended GUI is a Rust/egui application using the shared `rust/gateway-api` crate. The
+events. The intended GUI is a Rust/egui application using the shared `crates/gateway-api` crate. The
 full HTTP/SSE contract is `docs/02_management_api.md`.
 
 ---

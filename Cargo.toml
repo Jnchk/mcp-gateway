@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["gateway-api", "gateway-gui", "gateway-core", "mcp-gateway"]
+members = [
+    "crates/gateway-api",
+    "crates/gateway-gui",
+    "crates/gateway-core",
+    "crates/mcp-gateway",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,7 +18,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 base64 = "0.22"
 bytes = "1"
 futures-util = "0.3"
-gateway-api = { path = "gateway-api" }
+gateway-api = { path = "crates/gateway-api" }
 http = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
 rmcp = { version = "3.16", default-features = false, features = ["base64", "client", "server", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest-native-tls"] }
@@ -26,3 +31,8 @@ tokio-util = { version = "0.7", features = ["rt"] }
 ureq = { version = "2", features = ["json"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

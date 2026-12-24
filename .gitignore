@@ -7,7 +7,7 @@ config.json
 .playwright-mcp/
 
 # rust build output
-/rust/target/
+/target/
 
 # python bytecode
 __pycache__/

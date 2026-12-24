@@ -1,13 +1,12 @@
 # AGENTS.md
 
-Rust MCP gateway (`rust/`) fronting several upstream MCP servers. Design:
+Rust MCP gateway (`crates/`) fronting several upstream MCP servers. Design:
 `docs/00_basic_design.md`; management API & hot reload: `docs/02_management_api.md`; TLS/cross-platform:
 `docs/03_platform_tls.md`. Usage: `README.md`.
 
 ## Commands
 
 ```bash
-cd rust
 cargo check --workspace
 cargo test --workspace
 cargo build --release -p mcp-gateway
@@ -30,7 +29,7 @@ cargo fmt --all
 ```bash
 install -Dm644 deploy/mcp-gateway.service ~/.config/systemd/user/mcp-gateway.service
 install -Dm600 deploy/env.example ~/.config/mcp-gateway/env    # then fill the two tokens
-cd rust && cargo build --release -p mcp-gateway
+cargo build --release -p mcp-gateway
 install -Dm755 target/release/mcp-gateway ~/.me/bin/mcp-gateway
 systemctl --user daemon-reload && systemctl --user enable --now mcp-gateway
 journalctl --user -u mcp-gateway -f
@@ -99,18 +98,19 @@ journalctl --user -u mcp-gateway -f
 
 ## Rust workspace
 
-- `rust/` is the Cargo workspace: `gateway-api` (client/DTOs), `gateway-gui` (egui desktop app),
-  `gateway-core` (config, registry, session adapters, tools, upload, management plane), and
-  `mcp-gateway` (the production gateway binary). Keep the workspace compiling on main; run
+- The workspace root is the repository root (`Cargo.toml` / `Cargo.lock`); crates live under
+  `crates/`: `gateway-api` (client/DTOs), `gateway-gui` (egui desktop app), `gateway-core` (config,
+  registry, session adapters, tools, upload, management plane), and `mcp-gateway` (the production
+  gateway binary). Keep the workspace compiling on main; run
   `cargo fmt --all -- --check` and `cargo test --workspace`.
-- The gateway is deployed on this Linux host from `rust/mcp-gateway`; macOS/Windows polish and GUI
+- The gateway is deployed on this Linux host from `crates/mcp-gateway`; macOS/Windows polish and GUI
   enhancements are tracked in `docs/03_platform_tls.md` and `PROGRESS.md`.
 
 ## Tests
 
 - Unit tests use fake sessions and an injected dialer; no external network.
-- `rust/mcp-gateway/tests/functional.rs` starts fake upstreams and the real `mcp-gateway` binary on
+- `crates/mcp-gateway/tests/functional.rs` starts fake upstreams and the real `mcp-gateway` binary on
   loopback ports, covering MCP over stdio + HTTP, management API/hot reload/SSE, and upload modes.
-- `rust/gateway-core/tests/https_native_tls.rs` verifies HTTPS upstreams with native-tls via a
+- `crates/gateway-core/tests/https_native_tls.rs` verifies HTTPS upstreams with native-tls via a
   self-signed test server (Linux).
 - Status/summary formatting and the catalog budget are the regression surface for token cost.

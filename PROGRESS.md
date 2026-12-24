@@ -4,7 +4,7 @@ Updated: 2026-12-24
 
 ## 当前状态
 
-- **生产扶正已完成**：`home-media` 上运行的 `mcp-gateway` 已切换到 Rust 实现（`rust/mcp-gateway`），
+- **生产扶正已完成**：`home-media` 上运行的 `mcp-gateway` 已切换到 Rust 实现（`crates/mcp-gateway`），
   安装至 `~/.me/bin/mcp-gateway`，由 `systemd --user mcp-gateway.service` 管理；Go 实现及其测试/脚本已从仓库移除。
 - 业务平面：`127.0.0.1:8930`（`/mcp`、`/upload/<server>`）；管理平面：`127.0.0.1:8931`（`/api/v1/*` + SSE）。
   旧 Go 兼容 `GET /status` 已移除，状态以 `GET /api/v1/status` 为准。
@@ -13,7 +13,7 @@ Updated: 2026-12-24
 
 ## 已完成
 
-- Rust workspace（`rust/`）：
+- Rust 项目结构：仓库根为 Cargo workspace（`Cargo.toml`/`Cargo.lock`），所有 crate 位于 `crates/`：
   - `gateway-api`：管理 API DTO/客户端 + SSE 解析
   - `gateway-gui`：egui/eframe 状态面板（轮询、刷新、reload）
   - `gateway-core`：配置解析/校验、registry（懒连接/single-flight/backoff/空闲回收/热更新 diff）、3 个 MCP 工具、rmcp stdio/HTTP 上游适配器（native-tls）、管理平面（ConfigManager、热加载、`/api/v1/*`、SSE）、全新上传实现
@@ -26,7 +26,7 @@ Updated: 2026-12-24
 - 管理 API v1 + 配置热加载：`config_rev`、`reload_error`、`restart_required`、`If-Match` 409、原子写保留 `${ENV}`、SSE 事件；契约见 `docs/02_management_api.md`
 - 上游级 `idle_timeout`：本地 `rustwright=10m`，`tokensave` 用全局 60s
 - native-tls（Linux 系统 OpenSSL）：`reqwest-native-tls`，HTTPS 自签测试通过；见 `docs/03_platform_tls.md`
-- 文档更新：`README.md`、`AGENTS.md`、`docs/00_basic_design.md`、`docs/02_management_api.md`、`docs/03_platform_tls.md`、`rust/README.md`、`skills/mcp-upload/`
+- 文档更新：`README.md`、`AGENTS.md`、`docs/00_basic_design.md`、`docs/02_management_api.md`、`docs/03_platform_tls.md`、`skills/mcp-upload/`
 
 ## 下一步
 
@@ -37,7 +37,6 @@ Updated: 2026-12-24
 ## 验证命令
 
 ```bash
-cd rust
 cargo check --workspace
 cargo test --workspace
 cargo fmt --all -- --check

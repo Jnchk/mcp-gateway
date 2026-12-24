@@ -1,8 +1,8 @@
 # Management Plane & Config Hot Reload (API v1)
 
 Companion to `00_basic_design.md`. This is the contract shared by the Rust gateway
-(`rust/gateway-core` / `rust/mcp-gateway`) and the Rust GUI (`rust/gateway-api` /
-`rust/gateway-gui`).
+(`crates/gateway-core` / `crates/mcp-gateway`) and the Rust GUI (`crates/gateway-api` /
+`crates/gateway-gui`).
 
 ## 1. Two planes
 

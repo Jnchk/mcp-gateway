@@ -4,7 +4,8 @@ One MCP server in front of several upstream MCP servers. It keeps its own tool c
 connects to an upstream only when that upstream is used, and exposes upstream health to the agent and a
 separate management API/event stream for a GUI.
 
-The gateway is implemented in Rust in [`rust/`](rust/). Design:
+The gateway is implemented in Rust; the workspace lives at the repository root with crates under
+[`crates/`](crates/). Design:
 [`docs/00_basic_design.md`](docs/00_basic_design.md) · Management API:
 [`docs/02_management_api.md`](docs/02_management_api.md) · TLS/cross-platform notes:
 [`docs/03_platform_tls.md`](docs/03_platform_tls.md)
@@ -18,12 +19,19 @@ is actually used.
 
 ## Build and test
 
-The Cargo workspace lives in `rust/`. On Linux, upstream HTTPS/TLS uses system OpenSSL, so building
-needs `pkg-config` and `libssl-dev` (runtime `libssl`); macOS and Windows use their system TLS
-libraries.
+The Cargo workspace lives at the repository root, with crates under `crates/`:
+
+```
+crates/gateway-api/    # shared management API DTOs/client (GUI)
+crates/gateway-gui/    # egui/eframe desktop GUI
+crates/gateway-core/   # config, registry, session adapters, MCP tools, upload, management plane
+crates/mcp-gateway/    # gateway binary (MCP over stdio and Streamable HTTP + management listener)
+```
+
+On Linux, upstream HTTPS/TLS uses system OpenSSL, so building needs `pkg-config` and `libssl-dev`
+(runtime `libssl`); macOS and Windows use their system TLS libraries.
 
 ```bash
-cd rust
 cargo check --workspace
 cargo test --workspace
 cargo build --release -p mcp-gateway
@@ -31,9 +39,10 @@ cargo run -p gateway-gui          # desktop GUI (optional)
 ```
 
 Tests use fake upstreams and an injected dialer; no external network is needed.
-`mcp-gateway/tests/functional.rs` starts the real gateway binary and exercises MCP over HTTP/stdio,
-management API/hot reload/SSE, and all upload modes. `gateway-core/tests/https_native_tls.rs` checks a
-self-signed HTTPS upstream through native-tls.
+`crates/mcp-gateway/tests/functional.rs` starts the real gateway binary and exercises MCP over
+HTTP/stdio, management API/hot reload/SSE, and all upload modes.
+`crates/gateway-core/tests/https_native_tls.rs` checks a self-signed HTTPS upstream through
+native-tls.
 
 ## Configure
 

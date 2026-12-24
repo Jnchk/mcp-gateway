@@ -32,11 +32,11 @@ Rules:
 - Plain `http://` local upstreams keep working as before; `https://` upstreams use system TLS.
 
 Implemented:
-- `rust/Cargo.toml` uses the feature set above.
+- `Cargo.toml` (workspace root) uses the feature set above.
 - `pkg-config` + `libssl-dev` installed on this Linux build host; CI installs them on Ubuntu.
 - Verified `cargo tree -p gateway-core` has no `aws-lc*` / `cmake`; `openssl-sys` comes
   through `native-tls` / `hyper-tls` / `tokio-native-tls`.
-- `rust/gateway-core/tests/https_native_tls.rs` starts a self-signed HTTPS MCP server, trusts its
+- `crates/gateway-core/tests/https_native_tls.rs` starts a self-signed HTTPS MCP server, trusts its
   cert only in the test process via `SSL_CERT_FILE`, and verifies `session::connect`,
   `list_tools` and `call_tool` over HTTPS (Linux only; macOS/Windows rely on their system trust
   stores and need their own CI coverage).
@@ -47,7 +47,7 @@ Rejected alternatives:
 
 ## Production status (Linux)
 
-- The Rust gateway (`rust/gateway-core`, `rust/mcp-gateway`) is the production implementation on
+- The Rust gateway (`crates/gateway-core`, `crates/mcp-gateway`) is the production implementation on
   `home-media`: installed as `~/.me/bin/mcp-gateway` under `systemd --user mcp-gateway.service`.
 - The pre-Rust Go gateway and its tests/scripts have been removed; there is no Go compatibility
   fallback (`upload_url`, `status_token`, legacy `GET /status` are gone).
@@ -56,9 +56,9 @@ Rejected alternatives:
 
 ## Cross-platform gaps
 
-### Rust gateway (`rust/gateway-core`, `rust/mcp-gateway`)
+### Rust gateway (`crates/gateway-core`, `crates/mcp-gateway`)
 - Tokio + rmcp handle stdio child cleanup per platform, but tests currently run on Linux only.
-- `mcp-gateway/src/main.rs` default config path uses only `HOME`/`XDG_CONFIG_HOME`; use a platform
+- `crates/mcp-gateway/src/main.rs` default config path uses only `HOME`/`XDG_CONFIG_HOME`; use a platform
   config-dir crate (`%AppData%` on Windows, `~/Library/Application Support` on macOS, `~/.config`
   on Linux). Upload cache already selects XDG/`~/.cache`, `~/Library/Caches` or `%LOCALAPPDATA%`.
 - Signal handling covers Ctrl-C/SIGTERM on Unix and Ctrl-C on non-Unix; add Windows service / macOS
@@ -66,7 +66,7 @@ Rejected alternatives:
 - Deploy files (`deploy/mcp-gateway.service`) and docs are Linux/systemd-centric.
 - CI runs only Ubuntu; add windows-latest / macos-latest Rust check+test (headless where needed).
 
-### Rust GUI (`rust/gateway-gui`, `rust/gateway-api`)
+### Rust GUI (`crates/gateway-gui`, `crates/gateway-api`)
 - eframe/winit target deps for Windows/macOS already resolve; not built/tested there yet.
 - Add eframe feature `wayland` (currently only `x11`) for native Wayland Linux.
 - Config/token currently env-only; needs cross-platform settings UI and per-OS token storage plan

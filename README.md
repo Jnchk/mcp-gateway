@@ -51,6 +51,26 @@ HTTP/stdio, management API/hot reload/SSE, and all upload modes.
 `crates/gateway-core/tests/https_rustls.rs` checks an HTTPS upstream with rustls + ring using a
 self-signed test CA trusted only in the test process via `SSL_CERT_FILE`.
 
+## Management GUI
+
+`gateway-gui` is a cross-platform egui/eframe application (X11 + Wayland on Linux, native on
+macOS/Windows). It connects to the management listener and provides:
+
+- **Status**: live upstream state table, `config_rev`, `reload_error`, `restart_required`, Refresh
+  and Reload config.
+- **Upstreams**: list/select upstreams, edit config JSON, add/save/delete (with `If-Match` revision
+  checks), and Probe.
+- **Config**: view/edit the raw config JSON, save via `PUT /api/v1/config`, reload from disk.
+- **Events**: background SSE subscription triggers automatic status/upstream refreshes.
+- **Connection settings**: stored at the platform config path
+  (`~/.config/mcp-gateway/gui.json` on Linux, `~/Library/Application Support/mcp-gateway/gui.json`
+  on macOS, `%APPDATA%\mcp-gateway\gui.json` on Windows; mode 0600 on Unix).
+  `MCP_GATEWAY_MANAGEMENT_URL` and `MCP_GATEWAY_ADMIN_TOKEN` override the settings file at startup.
+
+```bash
+cargo run -p gateway-gui
+```
+
 ## Configure
 
 Copy [`config.example.json`](config.example.json) to the platform config path

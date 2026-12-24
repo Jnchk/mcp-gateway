@@ -16,5 +16,6 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+gateway-api.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 serde_json.workspace = true

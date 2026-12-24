@@ -330,6 +330,92 @@ fn atomic_write(path: &std::path::Path, data: &[u8]) {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_api_client_end_to_end() -> Result<(), Box<dyn std::error::Error>> {
+    gateway_core::install_crypto_provider();
+    let (upstream_url, upstream_ct, upstream_handle) = start_fake_upstream().await?;
+    let dir = temp_dir("api-client");
+    let business_port = free_port();
+    let mgmt_port = free_port();
+    let business_addr: std::net::SocketAddr = format!("127.0.0.1:{business_port}").parse()?;
+    let mgmt_addr: std::net::SocketAddr = format!("127.0.0.1:{mgmt_port}").parse()?;
+    let cfg = json!({
+        "listen": [format!("127.0.0.1:{business_port}")],
+        "path": "/mcp",
+        "token": "mcp-secret",
+        "management": {
+            "listen": [format!("127.0.0.1:{mgmt_port}")],
+            "token": "admin-secret"
+        },
+        "servers": {
+            "fake": {"transport": "http", "url": upstream_url}
+        }
+    });
+    let cfg_path = dir.join("config.json");
+    std::fs::write(&cfg_path, serde_json::to_vec_pretty(&cfg)?)?;
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_mcp-gateway"))
+        .arg("--config")
+        .arg(&cfg_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()?;
+    wait_port(business_addr).await?;
+    wait_port(mgmt_addr).await?;
+
+    let api = format!("http://{mgmt_addr}");
+    let client = gateway_api::Client::new(&api, "admin-secret")?;
+    let status = client.status()?;
+    assert_eq!(status.config_rev, 1);
+    assert_eq!(status.servers.len(), 1);
+    assert_eq!(status.servers[0].name, "fake");
+
+    let config = client.config()?;
+    assert_eq!(config.state.config_rev, 1);
+    assert!(config.config.get("servers").is_some());
+
+    let upstreams = client.upstreams()?;
+    assert_eq!(upstreams.upstreams.len(), 1);
+    assert_eq!(upstreams.upstreams[0].name, "fake");
+
+    let probe = client.probe("fake")?;
+    assert_eq!(probe.name, "fake");
+    assert_eq!(probe.tools, 1);
+    assert_eq!(probe.status.state.as_str(), "up");
+
+    let state = client.put_upstream(
+        "extra",
+        &json!({"transport": "http", "url": "http://127.0.0.1:1/mcp"}),
+        Some(1),
+    )?;
+    assert_eq!(state.config_rev, 2);
+    let names: Vec<String> = client
+        .upstreams()?
+        .upstreams
+        .into_iter()
+        .map(|u| u.name)
+        .collect();
+    assert!(names.contains(&"extra".to_string()));
+    assert!(names.contains(&"fake".to_string()));
+
+    let state = client.delete_upstream("extra", Some(2))?;
+    assert_eq!(state.config_rev, 3);
+    let state = client.reload()?;
+    assert_eq!(state.config_rev, 3);
+
+    let conflict = client.delete_upstream("fake", Some(1)).unwrap_err();
+    assert_eq!(conflict.status(), Some(409));
+    let unauthorized = gateway_api::Client::new(&api, "wrong-token")?;
+    assert_eq!(unauthorized.status().unwrap_err().status(), Some(401));
+
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    upstream_ct.cancel();
+    let _ = upstream_handle.await;
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 #[tokio::test]
 async fn management_api_hot_reload_and_sse() -> Result<(), Box<dyn std::error::Error>> {
     gateway_core::install_crypto_provider();

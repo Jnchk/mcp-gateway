@@ -104,13 +104,13 @@ Rejected / superseded alternatives:
 - CI runs only Ubuntu; add windows-latest / macos-latest Rust check+test (headless where needed).
 
 ### Rust GUI (`crates/gateway-gui`, `crates/gateway-api`)
-- eframe/winit target deps for Windows/macOS already resolve; not built/tested there yet.
-- Add eframe feature `wayland` (currently only `x11`) for native Wayland Linux.
-- Config/token currently env-only; needs cross-platform settings UI and per-OS token storage plan
-  (Windows Credential Manager, macOS Keychain, Linux file/keyring later).
+- eframe/winit target deps for Windows/macOS resolve and the GUI uses x11 + wayland on Linux; add
+  windows-latest / macos-latest build/test coverage in CI (headless where needed).
+- Management UI is implemented: status/reload, upstream CRUD + probe, raw config editor, SSE
+  auto-refresh, and cross-platform settings (`gateway-api::paths::gui_settings_path`, 0600 on Unix,
+  env overrides). Per-OS keychain storage for the admin token is still future hardening.
 - Packaging not started: Windows installer, macOS `.app`, Linux binary/desktop entry.
 - `gateway-api` uses `ureq`; management API is local loopback HTTP, so TLS there is not required.
-- GUI feature work still pending: event-stream updates, upstream CRUD, probe, reload, config editing.
 
 ### Skills
 - `skills/mcp-upload` client config path defaults to `~/.config` (or `$XDG_CONFIG_HOME`); add
@@ -118,8 +118,8 @@ Rejected / superseded alternatives:
 
 ## Resume checklist
 
-1. GUI `wayland` feature and remaining GUI features.
-2. CI matrix: Rust `cargo check/test` on Linux/macOS/Windows; deployment docs for Windows/macOS.
+1. CI matrix: Rust `cargo check/test` on Linux/macOS/Windows; deployment docs for Windows/macOS.
+2. `mcp-upload` skill client platform config path and cross-platform tests.
 3. Cross-platform tests (path/permission handling) where Linux-only behavior is assumed.
 
 ## Status note

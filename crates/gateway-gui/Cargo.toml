@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-eframe = { version = "0.31", default-features = false, features = ["glow", "x11", "default_fonts"] }
+eframe = { version = "0.31", default-features = false, features = ["glow", "x11", "wayland", "default_fonts"] }
 gateway-api = { path = "../gateway-api" }
+serde.workspace = true
 serde_json.workspace = true

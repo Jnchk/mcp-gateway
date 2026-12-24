@@ -7,14 +7,13 @@ rust/
   Cargo.toml
   gateway-api/    # typed DTOs + client for docs/02_management_api.md (shared with the Rust gateway)
   gateway-gui/    # egui/eframe desktop app
-  gateway-core/   # config parsing/validation and future registry/MCP/gateway logic
-  mcp-gateway/    # Rust gateway binary (currently CLI/config shell)
+  gateway-core/   # config, registry, MCP tools, rmcp adapters, management API/hot reload
+  mcp-gateway/    # Rust gateway binary (MCP over stdio and Streamable HTTP)
 ```
 
-The Go gateway in the repo root remains the production gateway. The Rust gateway crates are
-developed directly in this workspace on `main` but are not deployed yet. Milestone 0 is config
-parity (`gateway-core::config`); next are registry, the three MCP tools, management API/hot reload
-and MCP stdio/HTTP transports, all validated by the same black-box contract tests.
+The Go gateway in the repo root remains the production gateway until the Rust gateway reaches
+parity. The Rust gateway crates are developed directly in this workspace and validated by tests
+against the same contract and Go behavior.
 
 ## Build and test
 
@@ -24,6 +23,8 @@ Linux build prerequisite for upstream HTTPS (native-tls/OpenSSL):
 ```bash
 cd rust
 cargo test --workspace
+cargo run -p mcp-gateway -- --config ~/.config/mcp-gateway/config.json --stdio
+cargo run -p mcp-gateway -- --config ~/.config/mcp-gateway/config.json
 cargo run -p gateway-gui
 ```
 

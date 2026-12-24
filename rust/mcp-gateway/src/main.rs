@@ -1,60 +1,56 @@
-//! CLI shell for the Rust mcp-gateway (scaffold; not deployed yet).
-//! Current milestone: load and validate the same config.json as the Go gateway.
+//! Rust mcp-gateway: MCP server over stdio or Streamable HTTP.
+//! Management API / hot reload will be added on top of the same core.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+
+use axum::extract::{Request, State};
+use axum::http::{header, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use axum::Router;
+use gateway_core::config::Config;
+use gateway_core::{config, gateway::Gateway, registry, session};
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::{
+    StreamableHttpServerConfig, StreamableHttpService,
+};
+use rmcp::ServiceExt;
+use tokio_util::sync::CancellationToken;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn main() -> ExitCode {
-    let mut config: Option<PathBuf> = None;
-    let mut stdio = false;
-    let mut args = std::env::args().skip(1);
+#[derive(Debug)]
+struct Cli {
+    config: Option<PathBuf>,
+    stdio: bool,
+    version: bool,
+    help: bool,
+}
+
+fn parse_args<I: Iterator<Item = String>>(mut args: I) -> Result<Cli, String> {
+    let mut cli = Cli {
+        config: None,
+        stdio: false,
+        version: false,
+        help: false,
+    };
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--version" | "-V" => {
-                println!("{VERSION}");
-                return ExitCode::SUCCESS;
-            }
-            "--stdio" => stdio = true,
+            "--version" | "-V" => cli.version = true,
+            "--help" | "-h" => cli.help = true,
+            "--stdio" => cli.stdio = true,
             "--config" | "-c" => {
                 let Some(value) = args.next() else {
-                    eprintln!("--config requires a path");
-                    return ExitCode::from(2);
+                    return Err("--config requires a path".to_string());
                 };
-                config = Some(PathBuf::from(value));
+                cli.config = Some(PathBuf::from(value));
             }
-            "--help" | "-h" => {
-                println!(
-                    "usage: mcp-gateway [--config PATH] [--stdio] [--version]\n\
-                     MCP gateway (Rust scaffold, not deployed yet)"
-                );
-                return ExitCode::SUCCESS;
-            }
-            other => {
-                eprintln!("unknown argument: {other}");
-                return ExitCode::from(2);
-            }
+            other => return Err(format!("unknown argument: {other}")),
         }
     }
-    let path = config.unwrap_or_else(default_config_path);
-    let cfg = match gateway_core::config::load(&path) {
-        Ok(cfg) => cfg,
-        Err(err) => {
-            eprintln!("configuration {}: {err}", path.display());
-            return ExitCode::FAILURE;
-        }
-    };
-    let names: Vec<&str> = cfg.servers.keys().map(String::as_str).collect();
-    eprintln!(
-        "mcp-gateway (rust) {VERSION}: config ok ({} upstream(s): {}, path={}, transport={})",
-        names.len(),
-        names.join(", "),
-        cfg.path,
-        if stdio { "stdio" } else { "http" }
-    );
-    eprintln!("runtime (MCP transport, registry, management API) is the next milestone");
-    ExitCode::SUCCESS
+    Ok(cli)
 }
 
 fn default_config_path() -> PathBuf {
@@ -65,4 +61,244 @@ fn default_config_path() -> PathBuf {
     }
     let home = std::env::var("HOME").unwrap_or_default();
     PathBuf::from(home).join(".config/mcp-gateway/config.json")
+}
+
+fn authorized_header(header_value: Option<&str>, token: &str) -> bool {
+    if token.is_empty() {
+        return true;
+    }
+    let got = header_value
+        .unwrap_or("")
+        .strip_prefix("Bearer ")
+        .unwrap_or(header_value.unwrap_or(""));
+    let a = got.as_bytes();
+    let b = token.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+async fn require_mcp_token(
+    State(token): State<String>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let header = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if !authorized_header(header, &token) {
+        return Response::builder()
+            .status(StatusCode::UNAUTHORIZED)
+            .body(axum::body::Body::from("unauthorized\n"))
+            .unwrap_or_else(|_| Response::new(axum::body::Body::empty()));
+    }
+    next.run(req).await
+}
+
+async fn wait_for_shutdown() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = signal(SignalKind::terminate()).expect("install SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+fn spawn_signal_task(ct: CancellationToken) {
+    tokio::spawn(async move {
+        wait_for_shutdown().await;
+        ct.cancel();
+    });
+}
+
+fn build_registry(cfg: &Config) -> Arc<registry::Registry> {
+    Arc::new(registry::Registry::new(
+        cfg,
+        registry::RegistryOptions::from_config(cfg, session::dialer()),
+    ))
+}
+
+async fn run_stdio(reg: Arc<registry::Registry>, ct: CancellationToken) -> Result<(), String> {
+    let gateway = Gateway::new(Arc::clone(&reg));
+    let running = gateway
+        .serve_with_ct(rmcp::transport::stdio(), ct.child_token())
+        .await
+        .map_err(|e| format!("stdio initialize: {e}"))?;
+    let _ = running.waiting().await;
+    Ok(())
+}
+
+async fn bind_listeners(addrs: &[String]) -> Result<Vec<tokio::net::TcpListener>, String> {
+    let mut listeners = Vec::with_capacity(addrs.len());
+    for addr in addrs {
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(ln) => listeners.push(ln),
+            Err(err) => {
+                return Err(format!("listen {addr}: {err}"));
+            }
+        }
+    }
+    Ok(listeners)
+}
+
+async fn run_http(cfg: &Config, reg: Arc<registry::Registry>, ct: CancellationToken) -> Result<(), String> {
+    let gateway = Gateway::new(Arc::clone(&reg));
+    let session_manager: Arc<LocalSessionManager> = Arc::new(LocalSessionManager::default());
+    let service: StreamableHttpService<Gateway, LocalSessionManager> =
+        StreamableHttpService::new(
+            move || Ok(gateway.clone()),
+            session_manager,
+            StreamableHttpServerConfig::default()
+                .with_json_response(true)
+                .with_cancellation_token(ct.child_token()),
+        );
+
+    let path: &'static str = Box::leak(cfg.path.clone().into_boxed_str());
+    let router = Router::new().route_service(path, service);
+    let router = if cfg.token.is_empty() {
+        router
+    } else {
+        router.layer(middleware::from_fn_with_state(
+            cfg.token.clone(),
+            require_mcp_token,
+        ))
+    };
+
+    let listeners = bind_listeners(&cfg.listen_addrs()).await?;
+    let mut tasks = tokio::task::JoinSet::new();
+    let mcp_path = cfg.path.clone();
+    for listener in listeners {
+        let router = router.clone();
+        let ct = ct.clone();
+        let mcp_path = mcp_path.clone();
+        tasks.spawn(async move {
+            let addr = listener.local_addr().ok();
+            if let Some(addr) = addr {
+                eprintln!("listening on {addr} path={mcp_path}");
+            }
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move { ct.cancelled_owned().await })
+                .await
+        });
+    }
+
+    let mut first_error: Option<String> = None;
+    loop {
+        tokio::select! {
+            _ = ct.cancelled() => break,
+            joined = tasks.join_next() => {
+                match joined {
+                    Some(Ok(Ok(()))) => break,
+                    Some(Ok(Err(err))) => {
+                        first_error = Some(format!("server: {err}"));
+                        break;
+                    }
+                    Some(Err(err)) => {
+                        first_error = Some(format!("server task: {err}"));
+                        break;
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    ct.cancel();
+    while tasks.join_next().await.is_some() {}
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = match parse_args(std::env::args().skip(1)) {
+        Ok(cli) => cli,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::from(2);
+        }
+    };
+    if cli.version {
+        println!("{VERSION}");
+        return ExitCode::SUCCESS;
+    }
+    if cli.help {
+        println!(
+            "usage: mcp-gateway [--config PATH] [--stdio] [--version]\n\
+             MCP gateway (Rust)"
+        );
+        return ExitCode::SUCCESS;
+    }
+    let path = cli.config.unwrap_or_else(default_config_path);
+    let cfg = match config::load(&path) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            eprintln!("configuration {}: {err}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let reg = build_registry(&cfg);
+    reg.start();
+    let ct = CancellationToken::new();
+    spawn_signal_task(ct.clone());
+
+    let result = if cli.stdio {
+        run_stdio(Arc::clone(&reg), ct.clone()).await
+    } else {
+        run_http(&cfg, Arc::clone(&reg), ct.clone()).await
+    };
+    ct.cancel();
+    reg.close().await;
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("mcp-gateway: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Result<Cli, String> {
+        parse_args(list.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn parses_cli_flags() {
+        let cli = args(&["--config", "/tmp/c.json", "--stdio"]).unwrap();
+        assert_eq!(cli.config, Some(PathBuf::from("/tmp/c.json")));
+        assert!(cli.stdio);
+        assert!(!cli.version);
+        assert!(args(&["--version"]).unwrap().version);
+        assert!(args(&["--help"]).unwrap().help);
+        assert!(args(&["--bogus"]).is_err());
+        assert!(args(&["--config"]).is_err());
+    }
+
+    #[test]
+    fn checks_mcp_token_constant_time_style() {
+        assert!(authorized_header(None, ""));
+        assert!(authorized_header(None, "secret") == false);
+        assert!(!authorized_header(Some("Bearer wrong"), "secret"));
+        assert!(!authorized_header(Some("secret-long"), "secret"));
+        assert!(authorized_header(Some("Bearer secret"), "secret"));
+        assert!(authorized_header(Some("secret"), "secret"));
+    }
 }

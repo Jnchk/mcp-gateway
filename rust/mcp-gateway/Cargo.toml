@@ -9,4 +9,11 @@ name = "mcp-gateway"
 path = "src/main.rs"
 
 [dependencies]
+axum.workspace = true
 gateway-core = { path = "../gateway-core" }
+rmcp = { workspace = true, features = ["transport-io", "transport-streamable-http-server"] }
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

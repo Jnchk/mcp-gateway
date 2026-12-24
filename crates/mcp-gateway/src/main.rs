@@ -57,16 +57,6 @@ fn parse_args<I: Iterator<Item = String>>(mut args: I) -> Result<Cli, String> {
     Ok(cli)
 }
 
-fn default_config_path() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        if !xdg.trim().is_empty() {
-            return PathBuf::from(xdg).join("mcp-gateway/config.json");
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".config/mcp-gateway/config.json")
-}
-
 fn authorized_header(header_value: Option<&str>, token: &str) -> bool {
     if token.is_empty() {
         return true;
@@ -345,7 +335,16 @@ async fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    let path = cli.config.unwrap_or_else(default_config_path);
+    let path = match cli.config {
+        Some(path) => path,
+        None => match gateway_core::paths::default_config_path() {
+            Ok(path) => path,
+            Err(err) => {
+                eprintln!("configuration: {err}");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
     let raw = match std::fs::read(&path) {
         Ok(raw) => raw,
         Err(err) => {

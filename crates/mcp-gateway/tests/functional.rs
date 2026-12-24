@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -106,6 +106,15 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 fn free_port() -> u16 {
+    // Reserve unique candidate ports per process so parallel tests cannot be
+    // handed the same ephemeral port after another test drops its listener.
+    static NEXT_PORT: AtomicU16 = AtomicU16::new(42000);
+    for _ in 0..1000 {
+        let port = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+        if port < 60000 && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
     let ln = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     ln.local_addr().unwrap().port()
 }
@@ -171,6 +180,69 @@ async fn assert_gateway_tools(client: &rmcp::service::RunningService<rmcp::RoleC
         .await?;
     let text = res.content[0].as_text().expect("text content");
     assert!(text.text.contains("fake | http | up"), "list_servers: {}", text.text);
+    Ok(())
+}
+
+#[tokio::test]
+async fn binary_uses_platform_default_config_path() -> Result<(), Box<dyn std::error::Error>> {
+    gateway_core::install_crypto_provider();
+    let (upstream_url, upstream_ct, upstream_handle) = start_fake_upstream().await?;
+    let dir = temp_dir("default-path");
+    let business_port = free_port();
+    let mgmt_port = free_port();
+    let business_addr: std::net::SocketAddr = format!("127.0.0.1:{business_port}").parse()?;
+    let mgmt_addr: std::net::SocketAddr = format!("127.0.0.1:{mgmt_port}").parse()?;
+    let cfg_path = if cfg!(target_os = "macos") {
+        dir.join("Library/Application Support/mcp-gateway/config.json")
+    } else {
+        dir.join("mcp-gateway/config.json")
+    };
+    if let Some(parent) = cfg_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let cfg = json!({
+        "listen": [format!("127.0.0.1:{business_port}")],
+        "path": "/mcp",
+        "token": "mcp-secret",
+        "management": {
+            "listen": [format!("127.0.0.1:{mgmt_port}")],
+            "token": "admin-secret"
+        },
+        "servers": {
+            "fake": {"transport": "http", "url": upstream_url}
+        }
+    });
+    std::fs::write(&cfg_path, serde_json::to_vec_pretty(&cfg)?)?;
+
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_mcp-gateway"))
+        .env("HOME", &dir)
+        .env("XDG_CONFIG_HOME", &dir)
+        .env("XDG_CACHE_HOME", &dir)
+        .env("APPDATA", &dir)
+        .env("LOCALAPPDATA", &dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()?;
+    wait_port(business_addr).await?;
+    wait_port(mgmt_addr).await?;
+
+    let http = reqwest::Client::builder().no_proxy().build()?;
+    let resp = http
+        .get(format!("http://{mgmt_addr}/api/v1/status"))
+        .bearer_auth("admin-secret")
+        .send()
+        .await?;
+    assert_eq!(resp.status(), 200);
+    let status: Value = resp.json().await?;
+    assert_eq!(status["config_rev"], 1);
+    assert_eq!(status["servers"][0]["name"], "fake");
+
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    upstream_ct.cancel();
+    let _ = upstream_handle.await;
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 

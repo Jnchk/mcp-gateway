@@ -37,8 +37,10 @@ systemctl --user daemon-reload && systemctl --user enable --now mcp-gateway
 journalctl --user -u mcp-gateway -f
 ```
 
-- `~/.config/mcp-gateway/config.json` is never committed; it is the only place upstream URLs and
-  allow lists live. `config.example.json` is the tracked template.
+- `~/.config/mcp-gateway/config.json` (or the platform config dir: macOS
+  `~/Library/Application Support/mcp-gateway`, Windows `%APPDATA%\mcp-gateway`) is never committed;
+  it is the only place upstream URLs and allow lists live. `config.example.json` is the tracked
+  template. The CLI `--config` flag overrides the default.
 - `${NAME}` in config.json comes from the environment, and an unset name fails startup *with the
   name in the error*. Secrets belong in `~/.config/mcp-gateway/env`, not in the JSON.
 - Rebuilding the binary does not touch the running process: `systemctl --user restart mcp-gateway` does.

@@ -71,38 +71,7 @@ struct StoredMeta {
 
 /// Platform user cache directory for gateway uploads.
 pub fn default_dir() -> Result<PathBuf, String> {
-    #[cfg(target_os = "windows")]
-    {
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("USERPROFILE")
-                    .map(|p| PathBuf::from(p).join("AppData").join("Local"))
-            })
-            .ok_or_else(|| "cannot resolve platform cache directory".to_string())?;
-        return Ok(base.join("mcp-gateway").join("uploads"));
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var_os("HOME")
-            .ok_or_else(|| "cannot resolve HOME for cache directory".to_string())?;
-        return Ok(PathBuf::from(home)
-            .join("Library")
-            .join("Caches")
-            .join("mcp-gateway")
-            .join("uploads"));
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
-            if !xdg.is_empty() {
-                return Ok(PathBuf::from(xdg).join("mcp-gateway").join("uploads"));
-            }
-        }
-        let home = std::env::var_os("HOME")
-            .ok_or_else(|| "cannot resolve HOME for cache directory".to_string())?;
-        return Ok(PathBuf::from(home).join(".cache").join("mcp-gateway").join("uploads"));
-    }
+    crate::paths::upload_dir()
 }
 
 pub struct Store {

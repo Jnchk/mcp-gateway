@@ -27,12 +27,13 @@ Updated: 2026-12-24
 - 上游级 `idle_timeout`：本地 `rustwright=10m`，`tokensave` 用全局 60s
 - TLS：`rustls + ring`（不再依赖 OpenSSL/native-tls），Linux 生产二进制为 musl 静态链接（stripped static-pie，约 11.3 MB）；HTTPS 自签测试通过，见 `docs/03_platform_tls.md`
 - 静态构建：`rustup target add x86_64-unknown-linux-musl` + `musl-tools`，`cargo build --release --target x86_64-unknown-linux-musl -p mcp-gateway`
+- 跨平台路径（阶段 2）：`gateway-api::paths` 统一平台配置/缓存目录（Linux XDG、macOS Application Support/Caches、Windows AppData/LocalAppData），网关默认配置路径与上传缓存接入；含三平台单元测试和默认配置路径功能测试
 - 文档更新：`README.md`、`AGENTS.md`、`docs/00_basic_design.md`、`docs/02_management_api.md`、`docs/03_platform_tls.md`、`skills/mcp-upload/`
 
 ## 下一步
 
-1. `gateway-gui`：事件流更新、上游 CRUD、probe、reload、配置编辑
-2. 跨平台收尾（见 `docs/03_platform_tls.md`）：平台配置目录、GUI `wayland` feature、CI 三平台矩阵、Windows/macOS 部署文档
+1. `gateway-gui`：跨平台设置/连接管理、事件流更新、上游 CRUD、probe、reload、配置编辑
+2. 跨平台收尾（见 `docs/03_platform_tls.md`）：GUI `wayland` feature、CI 三平台矩阵、Windows/macOS 部署文档、`mcp-upload` 客户端平台路径
 3. 本地提交按需 push 到 `origin/main`
 
 ## 验证命令

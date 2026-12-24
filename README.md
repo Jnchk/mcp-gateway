@@ -53,8 +53,11 @@ self-signed test CA trusted only in the test process via `SSL_CERT_FILE`.
 
 ## Configure
 
-Copy [`config.example.json`](config.example.json) to `~/.config/mcp-gateway/config.json` (mode 600).
-`${VAR}` is expanded from the environment; an unset variable is a startup error.
+Copy [`config.example.json`](config.example.json) to the platform config path
+(`~/.config/mcp-gateway/config.json` on Linux when `XDG_CONFIG_HOME` is unset,
+`~/Library/Application Support/mcp-gateway/config.json` on macOS,
+`%APPDATA%\mcp-gateway\config.json` on Windows) with mode 600. `mcp-gateway --config PATH`
+overrides it. `${VAR}` is expanded from the environment; an unset variable is a startup error.
 
 | Field | Meaning |
 |---|---|

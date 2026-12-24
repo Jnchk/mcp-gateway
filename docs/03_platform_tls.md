@@ -92,12 +92,12 @@ Rejected / superseded alternatives:
 ## Cross-platform gaps
 
 ### Rust gateway (`crates/gateway-core`, `crates/mcp-gateway`)
+- Platform config/cache paths are shared via `gateway-api::paths` (Linux XDG/`~/.config` &
+  `~/.cache`, macOS `~/Library/Application Support` & `~/Library/Caches`, Windows `%APPDATA%` &
+  `%LOCALAPPDATA%`), with unit tests for all three platforms.
 - Static musl build is Linux-specific; macOS and Windows use the same rustls + ring code with
   their OS trust stores, but are not built/tested yet.
 - Tokio + rmcp handle stdio child cleanup per platform, but tests currently run on Linux only.
-- `crates/mcp-gateway/src/main.rs` default config path uses only `HOME`/`XDG_CONFIG_HOME`; use a platform
-  config-dir crate (`%AppData%` on Windows, `~/Library/Application Support` on macOS, `~/.config`
-  on Linux). Upload cache already selects XDG/`~/.cache`, `~/Library/Caches` or `%LOCALAPPDATA%`.
 - Signal handling covers Ctrl-C/SIGTERM on Unix and Ctrl-C on non-Unix; add Windows service / macOS
   launchd or GUI-managed sidecar docs.
 - Deploy files (`deploy/mcp-gateway.service`) and docs are Linux/systemd-centric.
@@ -118,10 +118,9 @@ Rejected / superseded alternatives:
 
 ## Resume checklist
 
-1. Platform config dir for `mcp-gateway` (Rust) and `mcp-upload` client.
-2. GUI `wayland` feature and remaining GUI features.
-3. CI matrix: Rust `cargo check/test` on Linux/macOS/Windows; deployment docs for Windows/macOS.
-4. Cross-platform tests (path/permission handling) where Linux-only behavior is assumed.
+1. GUI `wayland` feature and remaining GUI features.
+2. CI matrix: Rust `cargo check/test` on Linux/macOS/Windows; deployment docs for Windows/macOS.
+3. Cross-platform tests (path/permission handling) where Linux-only behavior is assumed.
 
 ## Status note
 

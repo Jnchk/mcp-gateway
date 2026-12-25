@@ -163,7 +163,7 @@ impl Gateway {
             out.push_str(&format!(" ({hidden} hidden by allow/deny)"));
         }
         out.push('\n');
-        Ok(out)
+        Ok(bound_text(out))
     }
 
     async fn list_tools_result(
@@ -173,7 +173,7 @@ impl Gateway {
         full: bool,
     ) -> CallToolResult {
         match self.list_tools(server, q, full).await {
-            Ok(text) => limit_result(CallToolResult::success(vec![ContentBlock::text(text)])),
+            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Err(msg) => CallToolResult::error(vec![ContentBlock::text(msg)]),
         }
     }
@@ -385,6 +385,20 @@ fn limit_result(mut result: CallToolResult) -> CallToolResult {
     ))));
     result.content = kept;
     result
+}
+
+fn bound_text(text: String) -> String {
+    if text.len() <= RESULT_BUDGET {
+        return text;
+    }
+    let result = limit_result(CallToolResult::success(vec![ContentBlock::text(text)]));
+    let mut out = String::new();
+    for content in result.content {
+        if let ContentBlock::Text(text) = content {
+            out.push_str(&text.text);
+        }
+    }
+    out
 }
 
 fn cut_utf8(s: &str, n: usize) -> String {
@@ -707,13 +721,15 @@ mod tests {
             .map(|i| tool(&format!("tool_{i}"), &description, json!({})))
             .collect();
         let (gw, _) = setup_with_tools(ok_result(), upstream(), tools);
+        let direct = gw.list_tools("red", "", true).await.unwrap();
+        assert!(direct.len() <= RESULT_BUDGET);
+        assert!(direct.contains("truncated by gateway"));
         let result = gw.list_tools_result("red", "", true).await;
         assert_eq!(result.is_error, Some(false));
-        assert_eq!(result.content.len(), 2);
-        let first = result.content[0].as_text().expect("text");
-        assert!(first.text.len() <= RESULT_BUDGET);
-        let marker = result.content[1].as_text().expect("marker");
-        assert!(marker.text.contains("truncated by gateway"));
+        assert_eq!(result.content.len(), 1);
+        let text = result.content[0].as_text().expect("text");
+        assert!(text.text.len() <= RESULT_BUDGET);
+        assert!(text.text.contains("truncated by gateway"));
     }
 
     #[tokio::test]

@@ -134,9 +134,16 @@ pub async fn connect_named(name: &str, upstream: &Upstream) -> Result<Arc<dyn Se
             if let Some(stderr) = stderr {
                 let prefix = name.to_string();
                 tokio::spawn(async move {
-                    let mut lines = tokio::io::BufReader::new(stderr).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        eprintln!("{}", prefixed_stderr_line(&prefix, &line));
+                    let mut reader = tokio::io::BufReader::new(stderr);
+                    let mut buf = Vec::new();
+                    loop {
+                        buf.clear();
+                        match reader.read_until(b'\n', &mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                eprintln!("{}", format_stderr_bytes(&prefix, &buf));
+                            }
+                        }
                     }
                 });
             }
@@ -163,6 +170,11 @@ fn prefixed_stderr_line(name: &str, line: &str) -> String {
     format!("[{name}] {line}")
 }
 
+fn format_stderr_bytes(name: &str, bytes: &[u8]) -> String {
+    let line = String::from_utf8_lossy(bytes);
+    prefixed_stderr_line(name, line.trim_end_matches(['\r', '\n']))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +184,14 @@ mod tests {
         assert_eq!(
             prefixed_stderr_line("tokensave", "listening on stdio"),
             "[tokensave] listening on stdio"
+        );
+    }
+
+    #[test]
+    fn decodes_non_utf8_stderr_lines_lossily() {
+        assert_eq!(
+            format_stderr_bytes("tokensave", b"bad \xff byte\r\n"),
+            "[tokensave] bad \u{fffd} byte"
         );
     }
 }

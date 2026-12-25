@@ -58,7 +58,8 @@ crates/gateway-core/src/gateway.rs  the three MCP tools; schema cache; result pa
 crates/gateway-core/src/upload.rs   gateway-local upload staging + lazy resolution
 crates/gateway-core/src/mgmt.rs     hot-reloaded config, management API v1, SSE events
 crates/mcp-gateway/src/main.rs      CLI, MCP server over HTTP/stdio, listeners + wiring
-crates/gateway-api/                 shared management API DTOs/client (GUI)
+crates/gateway-common/              shared DTOs, platform paths, atomic file replace helper
+crates/gateway-api/                 management API client (GUI)
 crates/gateway-gui/                 egui/eframe desktop GUI
 docs/00_basic_design.md             this file
 ```

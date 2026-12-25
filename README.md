@@ -23,7 +23,8 @@ is actually used.
 The Cargo workspace lives at the repository root, with crates under `crates/`:
 
 ```
-crates/gateway-api/    # shared management API DTOs/client (GUI)
+crates/gateway-common/ # shared DTOs, platform paths, atomic file replace helper
+crates/gateway-api/    # management API client (GUI)
 crates/gateway-gui/    # egui/eframe desktop GUI
 crates/gateway-core/   # config, registry, session adapters, MCP tools, upload, management plane
 crates/mcp-gateway/    # gateway binary (MCP over stdio and Streamable HTTP + management listener)

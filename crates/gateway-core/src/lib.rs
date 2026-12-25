@@ -23,8 +23,8 @@ pub mod config;
 pub mod gateway;
 pub mod mgmt;
 pub mod paths {
-    //! Re-export of the shared platform path helpers in `gateway-api`.
-    pub use gateway_api::paths::*;
+    //! Re-export of the shared platform path helpers in `gateway-common`.
+    pub use gateway_common::paths::*;
 }
 pub mod registry;
 pub mod session;

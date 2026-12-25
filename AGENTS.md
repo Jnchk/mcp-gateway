@@ -108,10 +108,10 @@ journalctl --user -u mcp-gateway -f
 ## Rust workspace
 
 - The workspace root is the repository root (`Cargo.toml` / `Cargo.lock`); crates live under
-  `crates/`: `gateway-api` (client/DTOs), `gateway-gui` (egui desktop app), `gateway-core` (config,
-  registry, session adapters, tools, upload, management plane), and `mcp-gateway` (the production
-  gateway binary). Keep the workspace compiling on main; run
-  `cargo fmt --all -- --check` and `cargo test --workspace`.
+  `crates/`: `gateway-common` (shared DTOs, paths, fs helper), `gateway-api` (client),
+  `gateway-gui` (egui desktop app), `gateway-core` (config, registry, session adapters, tools,
+  upload, management plane), and `mcp-gateway` (the production gateway binary). Keep the workspace
+  compiling on main; run `cargo fmt --all -- --check` and `cargo test --workspace`.
 - The gateway is deployed on this Linux host from `crates/mcp-gateway`; macOS/Windows polish and GUI
   enhancements are tracked in `docs/03_platform_tls.md` and `PROGRESS.md`.
 

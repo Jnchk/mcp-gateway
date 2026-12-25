@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::types::{
+use gateway_common::{
     ConfigResponse, Event, ProbeResponse, State, StatusResponse, UpstreamListResponse,
 };
 

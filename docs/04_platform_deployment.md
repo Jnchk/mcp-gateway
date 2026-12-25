@@ -1,6 +1,6 @@
 # Platform deployment (Linux, macOS, Windows)
 
-Companion to `docs/03_platform_tls.md`. Paths follow `gateway-api::paths`:
+Companion to `docs/03_platform_tls.md`. Paths follow `gateway-common::paths` (re-exported by `gateway-api::paths`):
 
 | | Linux | macOS | Windows |
 |---|---|---|---|

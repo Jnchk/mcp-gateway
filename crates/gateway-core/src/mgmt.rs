@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use bytes::Bytes as AxumBytes;
-use gateway_api::{
+use gateway_common::{
     ConfigResponse, Diff, Event, ProbeResponse, ServerState, ServerStatus, State as ApiState,
     StatusResponse, UpstreamItem, UpstreamListResponse,
 };
@@ -389,7 +389,7 @@ impl ConfigManager {
             std::io::Write::write_all(&mut file, data)?;
             file.sync_all()?;
         }
-        gateway_api::fsutil::replace_file(&tmp, path)?;
+        gateway_common::fsutil::replace_file(&tmp, path)?;
         #[cfg(unix)]
         if let Ok(dir) = std::fs::File::open(dir) {
             let _ = dir.sync_all();

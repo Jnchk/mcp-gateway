@@ -92,7 +92,7 @@ Rejected / superseded alternatives:
 ## Cross-platform gaps
 
 ### Rust gateway (`crates/gateway-core`, `crates/mcp-gateway`)
-- Platform config/cache paths are shared via `gateway-api::paths` (Linux XDG/`~/.config` &
+- Platform config/cache paths are shared via `gateway-common::paths` (Linux XDG/`~/.config` &
   `~/.cache`, macOS `~/Library/Application Support` & `~/Library/Caches`, Windows `%APPDATA%` &
   `%LOCALAPPDATA%`), with unit tests for all three platforms.
 - Cross-platform CI runs `cargo check/test --workspace` on Linux, macOS, and Windows (configured in
@@ -106,7 +106,7 @@ Rejected / superseded alternatives:
 - eframe/winit target deps for Windows/macOS resolve and the GUI uses x11 + wayland on Linux; CI
   matrix checks/tests the workspace on Linux, macOS, and Windows (headless, no display launch).
 - Management UI is implemented: status/reload, upstream CRUD + probe, raw config editor, SSE
-  auto-refresh, and cross-platform settings (`gateway-api::paths::gui_settings_path`, 0600 on Unix,
+  auto-refresh, and cross-platform settings (`gateway-common::paths::gui_settings_path`, 0600 on Unix,
   env overrides). Per-OS keychain storage for the admin token is still future hardening.
 - Packaging not started: Windows installer, macOS `.app`, Linux binary/desktop entry.
 - `gateway-api` uses `ureq`; management API is local loopback HTTP, so TLS there is not required.

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/gateway-common",
     "crates/gateway-api",
     "crates/gateway-gui",
     "crates/gateway-core",
@@ -19,6 +20,7 @@ base64 = "0.22"
 bytes = "1"
 futures-util = "0.3"
 gateway-api = { path = "crates/gateway-api" }
+gateway-common = { path = "crates/gateway-common" }
 http = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rmcp = { version = "3.16", default-features = false, features = ["base64", "client", "server", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider"] }

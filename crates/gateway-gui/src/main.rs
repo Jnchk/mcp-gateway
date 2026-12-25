@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use eframe::egui;
 use gateway_api::{
-    Event, ServerState, State, StatusResponse, UpstreamListResponse,
+    Event, EventPoll, ServerState, State, StatusResponse, UpstreamListResponse,
 };
 use serde_json::Value;
 
@@ -695,17 +695,21 @@ fn spawn_event_thread(
             let Ok(client) = gateway_api::Client::new(&url, token.clone()) else {
                 break;
             };
-            if let Ok(stream) = client.events() {
-                for event in stream {
+            if let Ok(mut stream) =
+                client.events_with_read_timeout(Duration::from_millis(250))
+            {
+                loop {
                     if stop.load(Ordering::SeqCst) {
                         return;
                     }
-                    match event {
-                        Ok(event) => {
+                    match stream.poll() {
+                        Ok(EventPoll::Event(event)) => {
                             if tx.send(Update::Event(event)).is_err() {
                                 return;
                             }
                         }
+                        Ok(EventPoll::Timeout) => continue,
+                        Ok(EventPoll::Closed) => break,
                         Err(_) => break,
                     }
                 }

@@ -1,5 +1,5 @@
 use std::fmt;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -152,10 +152,28 @@ impl Client {
 
     /// Open the SSE event stream. The returned iterator blocks on `next()`.
     pub fn events(&self) -> Result<EventStream, ApiError> {
-        let resp = self.request("GET", "/events").call().map_err(map_error)?;
-        Ok(EventStream {
-            reader: BufReader::new(resp.into_reader()),
-        })
+        let resp = self
+            .request("GET", "/events")
+            .set("Accept", "text/event-stream")
+            .call()
+            .map_err(map_error)?;
+        Ok(EventStream::new(resp.into_reader()))
+    }
+
+    /// Open the SSE event stream with a socket read timeout so callers can
+    /// poll and stop without leaving a blocked reader thread behind.
+    pub fn events_with_read_timeout(&self, read_timeout: Duration) -> Result<EventStream, ApiError> {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(3))
+            .timeout_read(read_timeout)
+            .build();
+        let resp = agent
+            .request("GET", &self.url("/events"))
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("Accept", "text/event-stream")
+            .call()
+            .map_err(map_error)?;
+        Ok(EventStream::new(resp.into_reader()))
     }
 }
 
@@ -204,37 +222,76 @@ fn encode_segment(s: &str) -> String {
     out
 }
 
+pub enum EventPoll {
+    Event(Event),
+    Timeout,
+    Closed,
+}
+
 pub struct EventStream {
-    reader: BufReader<Box<dyn Read + Send + Sync + 'static>>,
+    reader: Box<dyn Read + Send + Sync + 'static>,
+    buf: Vec<u8>,
+    data: String,
 }
 
 impl EventStream {
-    fn next_event(&mut self) -> Result<Option<Event>, ApiError> {
-        let mut data = String::new();
-        let mut line = String::new();
+    fn new(reader: Box<dyn Read + Send + Sync + 'static>) -> Self {
+        Self {
+            reader,
+            buf: Vec::new(),
+            data: String::new(),
+        }
+    }
+
+    /// Poll one event. A socket read timeout returns `Timeout` so callers can
+    /// check their own stop flag and continue polling the same stream.
+    pub fn poll(&mut self) -> Result<EventPoll, ApiError> {
         loop {
-            line.clear();
-            let n = self
-                .reader
-                .read_line(&mut line)
-                .map_err(|e| ApiError::Transport(e.to_string()))?;
-            if n == 0 {
-                return Ok(None);
+            if let Some(event) = self.take_event()? {
+                return Ok(EventPoll::Event(event));
             }
-            let trimmed = line.trim_end_matches(['\r', '\n']);
-            if trimmed.is_empty() {
-                if data.is_empty() {
+            let mut chunk = [0u8; 1024];
+            match self.reader.read(&mut chunk) {
+                Ok(0) => return Ok(EventPoll::Closed),
+                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        || err.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    return Ok(EventPoll::Timeout)
+                }
+                Err(err) => return Err(ApiError::Transport(err.to_string())),
+            }
+        }
+    }
+
+    fn take_event(&mut self) -> Result<Option<Event>, ApiError> {
+        loop {
+            let Some(pos) = self.buf.iter().position(|&b| b == b'\n') else {
+                return Ok(None);
+            };
+            let mut line: Vec<u8> = self.buf.drain(..=pos).collect();
+            if line.last() == Some(&b'\n') {
+                line.pop();
+            }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            let line = String::from_utf8_lossy(&line);
+            if line.is_empty() {
+                if self.data.is_empty() {
                     continue;
                 }
+                let data = std::mem::take(&mut self.data);
                 let event = serde_json::from_str::<Event>(&data)
                     .map_err(|e| ApiError::Decode(format!("SSE event: {e}")))?;
                 return Ok(Some(event));
             }
-            if let Some(rest) = trimmed.strip_prefix("data:") {
-                if !data.is_empty() {
-                    data.push('\n');
+            if let Some(rest) = line.strip_prefix("data:") {
+                if !self.data.is_empty() {
+                    self.data.push('\n');
                 }
-                data.push_str(rest.trim_start());
+                self.data.push_str(rest.trim_start());
             }
         }
     }
@@ -244,10 +301,13 @@ impl Iterator for EventStream {
     type Item = Result<Event, ApiError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match self.next_event() {
-            Ok(Some(ev)) => Some(Ok(ev)),
-            Ok(None) => None,
-            Err(err) => Some(Err(err)),
+        loop {
+            match self.poll() {
+                Ok(EventPoll::Event(ev)) => return Some(Ok(ev)),
+                Ok(EventPoll::Timeout) => continue,
+                Ok(EventPoll::Closed) => return None,
+                Err(err) => return Some(Err(err)),
+            }
         }
     }
 }

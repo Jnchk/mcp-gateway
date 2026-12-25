@@ -5,7 +5,7 @@ mod client;
 pub mod paths;
 mod types;
 
-pub use client::{ApiError, Client, EventStream};
+pub use client::{ApiError, Client, EventPoll, EventStream};
 pub use types::{
     ConfigResponse, Diff, Event, ProbeResponse, ServerState, ServerStatus, State, StatusResponse,
     UpstreamItem, UpstreamListResponse,

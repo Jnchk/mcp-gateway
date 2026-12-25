@@ -166,6 +166,18 @@ impl Gateway {
         Ok(out)
     }
 
+    async fn list_tools_result(
+        &self,
+        server: &str,
+        q: &str,
+        full: bool,
+    ) -> CallToolResult {
+        match self.list_tools(server, q, full).await {
+            Ok(text) => limit_result(CallToolResult::success(vec![ContentBlock::text(text)])),
+            Err(msg) => CallToolResult::error(vec![ContentBlock::text(msg)]),
+        }
+    }
+
     pub async fn call_tool(
         &self,
         server: &str,
@@ -236,10 +248,7 @@ impl ServerHandler for Gateway {
                 };
                 let q = args.get("q").and_then(Value::as_str).unwrap_or("");
                 let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
-                match self.list_tools(server, q, full).await {
-                    Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
-                    Err(msg) => CallToolResult::error(vec![ContentBlock::text(msg)]),
-                }
+                return Ok(self.list_tools_result(server, q, full).await.into());
             }
             "call_tool" => {
                 let Some(server) = args.get("server").and_then(Value::as_str) else {
@@ -544,11 +553,19 @@ mod tests {
     }
 
     fn setup(result: CallToolResult, up: Upstream) -> (Gateway, Arc<FakeState>) {
+        setup_with_tools(result, up, fixture_tools())
+    }
+
+    fn setup_with_tools(
+        result: CallToolResult,
+        up: Upstream,
+        tools: Vec<Tool>,
+    ) -> (Gateway, Arc<FakeState>) {
         let state = Arc::new(FakeState {
             dials: AtomicUsize::new(0),
             list_calls: AtomicUsize::new(0),
             calls: Mutex::new(Vec::new()),
-            tools: fixture_tools(),
+            tools,
             result: Mutex::new(result),
         });
         let state2 = Arc::clone(&state);
@@ -651,6 +668,22 @@ mod tests {
         assert!(first.text.is_char_boundary(first.text.len()));
         // No broken UTF-8 char at the cut.
         assert_eq!(first.text.chars().count() * 3, first.text.len());
+    }
+
+    #[tokio::test]
+    async fn full_list_tools_is_truncated_to_result_budget() {
+        let description = "x".repeat(2000);
+        let tools: Vec<Tool> = (0..300)
+            .map(|i| tool(&format!("tool_{i}"), &description, json!({})))
+            .collect();
+        let (gw, _) = setup_with_tools(ok_result(), upstream(), tools);
+        let result = gw.list_tools_result("red", "", true).await;
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(result.content.len(), 2);
+        let first = result.content[0].as_text().expect("text");
+        assert!(first.text.len() <= RESULT_BUDGET);
+        let marker = result.content[1].as_text().expect("marker");
+        assert!(marker.text.contains("truncated by gateway"));
     }
 
     #[tokio::test]

@@ -107,6 +107,8 @@ def listen_base(cfg: dict) -> str:
         host = host.strip("[]")
         if host in ("", "0.0.0.0", "::"):
             host = "127.0.0.1"
+        elif ":" in host:
+            host = f"[{host}]"
         return f"http://{host}:{port}"
     raise SystemExit(message("upload: gateway config has no usable listen address", 2))
 

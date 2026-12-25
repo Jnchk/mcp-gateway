@@ -57,6 +57,16 @@ class ConfigPathTests(unittest.TestCase):
             home / "AppData" / "Roaming",
         )
 
+    def test_listen_base_brackets_ipv6_hosts(self):
+        self.assertEqual(
+            mcp_upload.listen_base({"listen": ["[::1]:8930"]}),
+            "http://[::1]:8930",
+        )
+        self.assertEqual(
+            mcp_upload.listen_base({"listen": ["0.0.0.0:8930"]}),
+            "http://127.0.0.1:8930",
+        )
+
     def test_explicit_and_env_overrides(self):
         home = Path("/home/alice")
         env = {"MCP_GATEWAY_CONFIG": "/tmp/custom.json"}

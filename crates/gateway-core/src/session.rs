@@ -135,14 +135,14 @@ pub async fn connect_named(name: &str, upstream: &Upstream) -> Result<Arc<dyn Se
                 let prefix = name.to_string();
                 tokio::spawn(async move {
                     let mut reader = tokio::io::BufReader::new(stderr);
-                    let mut buf = Vec::new();
+                    let mut line = Vec::new();
+                    let mut truncated = false;
                     loop {
-                        buf.clear();
-                        match reader.read_until(b'\n', &mut buf).await {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {
-                                eprintln!("{}", format_stderr_bytes(&prefix, &buf));
+                        match read_capped_stderr_line(&mut reader, &mut line, &mut truncated).await {
+                            Ok(true) => {
+                                eprintln!("{}", format_stderr_line(&prefix, &line, truncated));
                             }
+                            Ok(false) | Err(_) => break,
                         }
                     }
                 });
@@ -170,9 +170,60 @@ fn prefixed_stderr_line(name: &str, line: &str) -> String {
     format!("[{name}] {line}")
 }
 
-fn format_stderr_bytes(name: &str, bytes: &[u8]) -> String {
-    let line = String::from_utf8_lossy(bytes);
-    prefixed_stderr_line(name, line.trim_end_matches(['\r', '\n']))
+const MAX_STDERR_LINE: usize = 4096;
+
+fn append_capped_line(line: &mut Vec<u8>, chunk: &[u8], truncated: &mut bool) {
+    if *truncated {
+        return;
+    }
+    let room = MAX_STDERR_LINE.saturating_sub(line.len());
+    if chunk.len() > room {
+        line.extend_from_slice(&chunk[..room]);
+        *truncated = true;
+    } else {
+        line.extend_from_slice(chunk);
+    }
+}
+
+async fn read_capped_stderr_line<R>(
+    reader: &mut R,
+    line: &mut Vec<u8>,
+    truncated: &mut bool,
+) -> std::io::Result<bool>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    line.clear();
+    *truncated = false;
+    loop {
+        let (consume, done) = {
+            let buf = reader.fill_buf().await?;
+            if buf.is_empty() {
+                return Ok(!line.is_empty());
+            }
+            if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                append_capped_line(line, &buf[..=pos], truncated);
+                (pos + 1, true)
+            } else {
+                append_capped_line(line, buf, truncated);
+                (buf.len(), false)
+            }
+        };
+        reader.consume(consume);
+        if done {
+            return Ok(true);
+        }
+    }
+}
+
+fn format_stderr_line(name: &str, bytes: &[u8], truncated: bool) -> String {
+    let mut line = String::from_utf8_lossy(bytes)
+        .trim_end_matches(['\r', '\n'])
+        .to_string();
+    if truncated {
+        line.push_str("… (truncated)");
+    }
+    prefixed_stderr_line(name, &line)
 }
 
 #[cfg(test)]
@@ -190,8 +241,44 @@ mod tests {
     #[test]
     fn decodes_non_utf8_stderr_lines_lossily() {
         assert_eq!(
-            format_stderr_bytes("tokensave", b"bad \xff byte\r\n"),
+            format_stderr_line("tokensave", b"bad \xff byte\r\n", false),
             "[tokensave] bad \u{fffd} byte"
         );
+    }
+
+    #[tokio::test]
+    async fn read_capped_stderr_line_limits_long_lines() {
+        use tokio::io::{AsyncWriteExt, BufReader};
+
+        let (mut writer, stream) = tokio::io::duplex(64);
+        let long_len = MAX_STDERR_LINE + 512;
+        let writer_task = tokio::spawn(async move {
+            writer.write_all(&vec![b'a'; long_len]).await.unwrap();
+            writer.write_all(b"\nok\r\n").await.unwrap();
+        });
+        let mut reader = BufReader::new(stream);
+        let mut line = Vec::new();
+        let mut truncated = false;
+
+        assert!(read_capped_stderr_line(&mut reader, &mut line, &mut truncated)
+            .await
+            .unwrap());
+        assert_eq!(line.len(), MAX_STDERR_LINE);
+        assert!(truncated);
+        let formatted = format_stderr_line("up", &line, truncated);
+        assert_eq!(
+            formatted,
+            format!("[up] {}… (truncated)", "a".repeat(MAX_STDERR_LINE))
+        );
+
+        assert!(read_capped_stderr_line(&mut reader, &mut line, &mut truncated)
+            .await
+            .unwrap());
+        assert!(!truncated);
+        assert_eq!(format_stderr_line("up", &line, truncated), "[up] ok");
+        assert!(!read_capped_stderr_line(&mut reader, &mut line, &mut truncated)
+            .await
+            .unwrap());
+        writer_task.await.unwrap();
     }
 }

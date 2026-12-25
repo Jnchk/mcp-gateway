@@ -532,10 +532,12 @@ impl Registry {
             };
             if st.session.is_some() {
                 snap.state = UpstreamState::Up;
-            } else if let (Some(err), Some(err_at)) = (&st.last_err, st.last_err_at) {
-                let until = st.backoff_until.map(|u| u > now).unwrap_or(false);
-                let after_ok = st.last_ok.map(|ok| err_at > ok).unwrap_or(false);
-                if until || after_ok {
+            } else if let Some(err) = &st.last_err {
+                let failed = st
+                    .last_err_at
+                    .map(|err_at| st.last_ok.map_or(true, |ok| err_at > ok))
+                    .unwrap_or(false);
+                if failed {
                     snap.state = UpstreamState::Down;
                     snap.last_error = Some(err.clone());
                     if let Some(u) = st.backoff_until {
@@ -797,6 +799,29 @@ mod tests {
         *clock.lock().unwrap() += Duration::from_secs(6);
         assert!(reg.with_session("up", |_s| ok_op()).await.is_err());
         assert_eq!(dials.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn failed_upstream_stays_down_after_backoff_expires() {
+        let dialer: Dialer = Arc::new(|_name, _cfg| {
+            Box::pin(async { Err("connection refused".to_string()) })
+        });
+        let clock = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH));
+        let clk = Arc::clone(&clock);
+        let mut opts = RegistryOptions::new(dialer);
+        opts.now = Arc::new(move || *clk.lock().unwrap());
+        let reg = Registry::new(&cfg_with(&[("up", http("http://h"))]), opts);
+        assert!(reg.with_session("up", |_s| ok_op()).await.is_err());
+        let during = reg.snapshot()[0].clone();
+        assert_eq!(during.state, UpstreamState::Down);
+        assert_eq!(during.last_error.as_deref(), Some("connection refused"));
+        assert!(during.retry_in_s > 0);
+
+        *clock.lock().unwrap() += Duration::from_secs(6);
+        let after = reg.snapshot()[0].clone();
+        assert_eq!(after.state, UpstreamState::Down);
+        assert_eq!(after.last_error.as_deref(), Some("connection refused"));
+        assert_eq!(after.retry_in_s, 0);
     }
 
     #[tokio::test]

@@ -33,6 +33,7 @@ const ID_PREFIX: &str = "gwup_";
 const ID_HEX_LEN: usize = 24;
 const CLEANUP_EVERY: Duration = Duration::from_secs(60);
 const DEFAULT_TTL: Duration = Duration::from_secs(15 * 60);
+const ORPHAN_GRACE: Duration = Duration::from_secs(5 * 60);
 const MAX_FILENAME_CHARS: usize = 255;
 
 #[derive(Debug, thiserror::Error)]
@@ -256,7 +257,8 @@ impl Store {
         let Ok(mut entries) = tokio::fs::read_dir(&self.dir).await else {
             return;
         };
-        let now = self.now_ms();
+        let now_time = (self.now)();
+        let now = unix_ms(now_time);
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') {
@@ -276,7 +278,21 @@ impl Store {
                 }
             } else if let Some(id) = name.strip_suffix(".bin") {
                 if tokio::fs::metadata(self.meta_path(id)).await.is_err() {
-                    let _ = tokio::fs::remove_file(entry.path()).await;
+                    let old_enough = entry
+                        .metadata()
+                        .await
+                        .ok()
+                        .and_then(|meta| meta.modified().ok())
+                        .map(|modified| {
+                            now_time
+                                .duration_since(modified)
+                                .unwrap_or_default()
+                                >= ORPHAN_GRACE
+                        })
+                        .unwrap_or(false);
+                    if old_enough {
+                        let _ = tokio::fs::remove_file(entry.path()).await;
+                    }
                 }
             }
         }
@@ -724,6 +740,29 @@ mod tests {
         store.cleanup().await;
         assert!(!store.data_path(&first.id).exists());
         assert!(!store.meta_path(&second.id).exists());
+    }
+
+    fn set_mtime(path: &Path, time: SystemTime) {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(time))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cleanup_only_removes_old_orphan_data_files() {
+        let clock = TestClock::new();
+        let store = test_store("orphan", &clock);
+        tokio::fs::create_dir_all(store.dir()).await.unwrap();
+        let fresh = store.data_path("gwup_000000000000000000000001");
+        let old = store.data_path("gwup_000000000000000000000002");
+        std::fs::write(&fresh, b"fresh").unwrap();
+        std::fs::write(&old, b"old").unwrap();
+        set_mtime(&fresh, clock.now());
+        set_mtime(&old, clock.now() - Duration::from_secs(301));
+
+        store.cleanup().await;
+        assert!(fresh.exists(), "fresh orphan must survive cleanup race");
+        assert!(!old.exists(), "stale orphan should be removed");
     }
 
     #[tokio::test]

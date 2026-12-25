@@ -246,6 +246,11 @@ impl Config {
                 "path must start with /".to_string(),
             ));
         }
+        if self.path.contains(['{', '}', '*']) || self.path.starts_with("/upload/") {
+            return Err(ConfigError::Invalid(
+                "path must not contain route wildcards or conflict with /upload/<server>".to_string(),
+            ));
+        }
         if self.servers.is_empty() {
             return Err(ConfigError::Invalid("servers is empty".to_string()));
         }
@@ -469,7 +474,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_fields_and_invalid_config() {
-        let cases: [(&str, &str); 8] = [
+        let cases: [(&str, &str); 10] = [
             (
                 r#"{"servers":{"a":{"transport":"http","url":"http://h"}},"bogus":1}"#,
                 "unknown field",
@@ -493,6 +498,14 @@ mod tests {
             ),
             (
                 r#"{"path":"mcp","servers":{"a":{"transport":"http","url":"http://h"}}}"#,
+                "path must",
+            ),
+            (
+                r#"{"path":"/upload/{server}","servers":{"a":{"transport":"http","url":"http://h"}}}"#,
+                "path must",
+            ),
+            (
+                r#"{"path":"/api/{x}","servers":{"a":{"transport":"http","url":"http://h"}}}"#,
                 "path must",
             ),
             (

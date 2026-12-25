@@ -388,14 +388,7 @@ impl ConfigManager {
             std::io::Write::write_all(&mut file, data)?;
             file.sync_all()?;
         }
-        if let Err(err) = std::fs::rename(&tmp, path) {
-            #[cfg(windows)]
-            {
-                let _ = std::fs::remove_file(path);
-                if std::fs::rename(&tmp, path).is_ok() {
-                    return Ok(());
-                }
-            }
+        if let Err(err) = replace_file(&tmp, path) {
             let _ = std::fs::remove_file(&tmp);
             return Err(err);
         }
@@ -408,6 +401,49 @@ impl ConfigManager {
 }
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn replace_file(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
+    let backup = path.with_extension(format!("bak-{}-{seq}", std::process::id()));
+    replace_file_with(tmp, path, &backup, |from, to| std::fs::rename(from, to))
+}
+
+fn replace_file_with<F>(
+    tmp: &Path,
+    path: &Path,
+    backup: &Path,
+    mut rename: F,
+) -> std::io::Result<()>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    match rename(tmp, path) {
+        Ok(()) => Ok(()),
+        Err(first_err) => {
+            if !path.exists() {
+                return Err(first_err);
+            }
+            rename(path, backup)?;
+            match rename(tmp, path) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(backup);
+                    Ok(())
+                }
+                Err(err) => match rename(backup, path) {
+                    Ok(()) => Err(err),
+                    Err(restore_err) => Err(std::io::Error::new(
+                        restore_err.kind(),
+                        format!(
+                            "replace {} failed ({err}); restoring backup {} also failed ({restore_err})",
+                            path.display(),
+                            backup.display()
+                        ),
+                    )),
+                },
+            }
+        }
+    }
+}
 
 #[cfg(unix)]
 fn set_private_mode(path: &Path) -> std::io::Result<()> {
@@ -939,6 +975,39 @@ mod tests {
         let st = mgr.replace_config(raw2.as_bytes(), Some(3)).unwrap();
         assert_eq!(st.config_rev, 4);
         assert!(st.restart_required);
+    }
+
+    #[test]
+    fn replace_file_preserves_existing_file_when_second_rename_fails() {
+        let dir = temp_config("replace", &minimal_raw("t"));
+        let dir = dir.parent().unwrap();
+        let tmp = dir.join("new.tmp");
+        let path = dir.join("target.json");
+        let backup = dir.join("target.bak");
+        std::fs::write(&tmp, b"new").unwrap();
+        std::fs::write(&path, b"old").unwrap();
+
+        let mut calls = 0;
+        let err = replace_file_with(&tmp, &path, &backup, |from, to| {
+            calls += 1;
+            match calls {
+                1 => Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "exists")),
+                2 => std::fs::rename(from, to),
+                3 => Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked")),
+                4 => std::fs::rename(from, to),
+                _ => panic!("unexpected rename call"),
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        assert!(!backup.exists());
+
+        std::fs::write(&tmp, b"new").unwrap();
+        replace_file(&tmp, &path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(!tmp.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

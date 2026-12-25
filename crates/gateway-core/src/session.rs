@@ -1,10 +1,12 @@
 //! rmcp-backed upstream sessions and the default dialer.
 
 use std::collections::HashMap;
+use std::process::Stdio;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use http::{HeaderName, HeaderValue};
+use tokio::io::AsyncBufReadExt;
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation,
     JsonObject, PaginatedRequestParams, Tool,
@@ -90,6 +92,11 @@ where
 
 /// Connect to one upstream over its configured transport.
 pub async fn connect(upstream: &Upstream) -> Result<Arc<dyn Session>, String> {
+    connect_named("upstream", upstream).await
+}
+
+/// Connect to one named upstream; stdio stderr lines are prefixed with `[name]`.
+pub async fn connect_named(name: &str, upstream: &Upstream) -> Result<Arc<dyn Session>, String> {
     crate::install_crypto_provider();
     match upstream.transport.as_str() {
         "http" => {
@@ -120,8 +127,19 @@ pub async fn connect(upstream: &Upstream) -> Result<Arc<dyn Session>, String> {
             for (key, value) in &upstream.env {
                 cmd.env(key, value);
             }
-            let transport = TokioChildProcess::new(cmd)
+            let (transport, stderr) = TokioChildProcess::builder(cmd)
+                .stderr(Stdio::piped())
+                .spawn()
                 .map_err(|e| format!("spawn {program:?}: {e}"))?;
+            if let Some(stderr) = stderr {
+                let prefix = name.to_string();
+                tokio::spawn(async move {
+                    let mut lines = tokio::io::BufReader::new(stderr).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        eprintln!("{}", prefixed_stderr_line(&prefix, &line));
+                    }
+                });
+            }
             finish_connect(transport).await
         }
         other => Err(format!("unsupported transport {other:?}")),
@@ -134,9 +152,26 @@ pub fn dialer() -> Dialer {
         let name = name.to_string();
         let upstream = upstream.clone();
         Box::pin(async move {
-            connect(&upstream)
+            connect_named(&name, &upstream)
                 .await
                 .map_err(|err| format!("{name}: {err}"))
         })
     })
+}
+
+fn prefixed_stderr_line(name: &str, line: &str) -> String {
+    format!("[{name}] {line}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefixes_upstream_stderr_lines() {
+        assert_eq!(
+            prefixed_stderr_line("tokensave", "listening on stdio"),
+            "[tokensave] listening on stdio"
+        );
+    }
 }

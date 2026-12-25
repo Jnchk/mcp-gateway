@@ -20,6 +20,7 @@ const NEW_UPSTREAM_TEMPLATE: &str = r#"{
   "transport": "http",
   "url": "http://127.0.0.1:8080/mcp"
 }"#;
+const GUI_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -128,7 +129,11 @@ impl App {
     }
 
     fn connect(&mut self) {
-        match gateway_api::Client::new(&self.settings.url, self.settings.token.clone()) {
+        match gateway_api::Client::with_timeout(
+            &self.settings.url,
+            self.settings.token.clone(),
+            GUI_REQUEST_TIMEOUT,
+        ) {
             Ok(client) => {
                 let (cmd_tx, cmd_rx) = mpsc::channel();
                 let (upd_tx, upd_rx) = mpsc::channel();
@@ -725,7 +730,17 @@ fn spawn_event_thread(
 }
 
 fn worker(client: gateway_api::Client, cmd_rx: Receiver<Command>, upd_tx: Sender<Update>, stop: Arc<AtomicBool>) {
+    let send = |update: Update| -> bool {
+        if stop.load(Ordering::SeqCst) {
+            false
+        } else {
+            upd_tx.send(update).is_ok()
+        }
+    };
     let send_status = |tx: &Sender<Update>| {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
         let _ = tx.send(Update::Status(client.status().map_err(|e| e.to_string())));
     };
     let mut force = true;
@@ -741,11 +756,11 @@ fn worker(client: gateway_api::Client, cmd_rx: Receiver<Command>, upd_tx: Sender
             Ok(Command::Refresh) => send_status(&upd_tx),
             Ok(Command::Reload) => {
                 let res = client.reload().map_err(|e| e.to_string());
-                let _ = upd_tx.send(Update::Reloaded(res));
+                let _ = send(Update::Reloaded(res));
                 force = true;
             }
             Ok(Command::LoadConfig) => {
-                let _ = upd_tx.send(Update::Config(
+                let _ = send(Update::Config(
                     client.config().map_err(|e| e.to_string()),
                 ));
             }
@@ -753,16 +768,16 @@ fn worker(client: gateway_api::Client, cmd_rx: Receiver<Command>, upd_tx: Sender
                 let res = client
                     .replace_config(&config, if_match)
                     .map_err(|e| e.to_string());
-                let _ = upd_tx.send(Update::ConfigSaved(res));
+                let _ = send(Update::ConfigSaved(res));
                 force = true;
             }
             Ok(Command::LoadUpstreams) => {
-                let _ = upd_tx.send(Update::Upstreams(
+                let _ = send(Update::Upstreams(
                     client.upstreams().map_err(|e| e.to_string()),
                 ));
             }
             Ok(Command::Probe(name)) => {
-                let _ = upd_tx.send(Update::Probed(
+                let _ = send(Update::Probed(
                     client.probe(&name).map_err(|e| e.to_string()),
                 ));
             }
@@ -774,14 +789,14 @@ fn worker(client: gateway_api::Client, cmd_rx: Receiver<Command>, upd_tx: Sender
                 let res = client
                     .put_upstream(&name, &config, if_match)
                     .map_err(|e| e.to_string());
-                let _ = upd_tx.send(Update::UpstreamSaved(res));
+                let _ = send(Update::UpstreamSaved(res));
                 force = true;
             }
             Ok(Command::DeleteUpstream { name, if_match }) => {
                 let res = client
                     .delete_upstream(&name, if_match)
                     .map_err(|e| e.to_string());
-                let _ = upd_tx.send(Update::UpstreamDeleted(res));
+                let _ = send(Update::UpstreamDeleted(res));
                 force = true;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => force = true,

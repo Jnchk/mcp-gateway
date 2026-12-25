@@ -58,6 +58,22 @@ impl fmt::Debug for Client {
 
 impl Client {
     pub fn new(base_url: &str, token: impl Into<String>) -> Result<Self, ApiError> {
+        Self::build(base_url, token, Duration::from_secs(120))
+    }
+
+    pub fn with_timeout(
+        base_url: &str,
+        token: impl Into<String>,
+        timeout: Duration,
+    ) -> Result<Self, ApiError> {
+        Self::build(base_url, token, timeout)
+    }
+
+    fn build(
+        base_url: &str,
+        token: impl Into<String>,
+        timeout: Duration,
+    ) -> Result<Self, ApiError> {
         let base = base_url.trim().trim_end_matches('/').to_string();
         if !(base.starts_with("http://") || base.starts_with("https://")) {
             return Err(ApiError::Config(format!(
@@ -72,7 +88,7 @@ impl Client {
         }
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(3))
-            .timeout(Duration::from_secs(120))
+            .timeout(timeout)
             .build();
         Ok(Self { base, token, agent })
     }
@@ -323,6 +339,32 @@ mod tests {
     fn encode_segment_escapes_reserved_chars() {
         assert_eq!(encode_segment("redmine-sh"), "redmine-sh");
         assert_eq!(encode_segment("a/b c"), "a%2Fb%20c");
+    }
+
+    #[test]
+    fn with_timeout_times_out_slow_response() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                std::thread::sleep(Duration::from_millis(400));
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+                let _ = stream.flush();
+            }
+        });
+        let client =
+            Client::with_timeout(&format!("http://{addr}"), "token", Duration::from_millis(50))
+                .unwrap();
+        let started = std::time::Instant::now();
+        let err = client.status().unwrap_err();
+        assert!(matches!(err, ApiError::Transport(_)), "err: {err}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let _ = handle.join();
     }
 
     #[test]

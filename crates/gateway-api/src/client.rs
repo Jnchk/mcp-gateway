@@ -152,22 +152,17 @@ impl Client {
 
     /// Open the SSE event stream. The returned iterator blocks on `next()`.
     pub fn events(&self) -> Result<EventStream, ApiError> {
-        let resp = self
-            .request("GET", "/events")
-            .set("Accept", "text/event-stream")
-            .call()
-            .map_err(map_error)?;
-        Ok(EventStream::new(resp.into_reader()))
+        self.open_events(None)
     }
 
     /// Open the SSE event stream with a socket read timeout so callers can
     /// poll and stop without leaving a blocked reader thread behind.
     pub fn events_with_read_timeout(&self, read_timeout: Duration) -> Result<EventStream, ApiError> {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(3))
-            .timeout_read(read_timeout)
-            .build();
-        let resp = agent
+        self.open_events(Some(read_timeout))
+    }
+
+    fn open_events(&self, read_timeout: Option<Duration>) -> Result<EventStream, ApiError> {
+        let resp = sse_agent(read_timeout)
             .request("GET", &self.url("/events"))
             .set("Authorization", &format!("Bearer {}", self.token))
             .set("Accept", "text/event-stream")
@@ -175,6 +170,14 @@ impl Client {
             .map_err(map_error)?;
         Ok(EventStream::new(resp.into_reader()))
     }
+}
+
+fn sse_agent(read_timeout: Option<Duration>) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3));
+    if let Some(read_timeout) = read_timeout {
+        builder = builder.timeout_read(read_timeout);
+    }
+    builder.build()
 }
 
 fn decode_response<T: DeserializeOwned>(
@@ -320,6 +323,15 @@ mod tests {
     fn encode_segment_escapes_reserved_chars() {
         assert_eq!(encode_segment("redmine-sh"), "redmine-sh");
         assert_eq!(encode_segment("a/b c"), "a%2Fb%20c");
+    }
+
+    #[test]
+    fn sse_agent_has_no_overall_timeout() {
+        let debug = format!("{:?}", sse_agent(None));
+        assert!(debug.contains("timeout: None"), "debug: {debug}");
+        let with_read = format!("{:?}", sse_agent(Some(Duration::from_millis(250))));
+        assert!(with_read.contains("timeout: None"), "debug: {with_read}");
+        assert!(with_read.contains("timeout_read: Some"), "debug: {with_read}");
     }
 
     #[test]

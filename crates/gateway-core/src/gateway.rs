@@ -520,7 +520,7 @@ mod tests {
 
     #[async_trait]
     impl Session for FakeSession {
-        async fn list_tools(&self) -> Result<Vec<Tool>, String> {
+        async fn list_tools(&self, _max_pages: usize) -> Result<Vec<Tool>, String> {
             self.state.list_calls.fetch_add(1, Ordering::SeqCst);
             Ok(self.state.tools.clone())
         }

@@ -249,7 +249,7 @@ async fn https_upstream_works_with_rustls() -> Result<(), Box<dyn std::error::Er
     let session = session::connect(&upstream)
         .await
         .map_err(std::io::Error::other)?;
-    let tools = session.list_tools().await.map_err(std::io::Error::other)?;
+    let tools = session.list_tools(100).await.map_err(std::io::Error::other)?;
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].name.as_ref(), "echo");
 

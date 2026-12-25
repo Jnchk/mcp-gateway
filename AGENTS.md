@@ -95,7 +95,7 @@ journalctl --user -u mcp-gateway -f
   (`/api/v1/*`, SSE) and config hot reload. It is shared with the Rust GUI
   (`gateway-api` / `gateway-gui`) and the Rust gateway.
 - Only `servers` hot-reloads; changes to `listen`, `path`, `token`, `management`, timeouts,
-  `schema_ttl`, `max_upload`, `upload_ttl` set `restart_required`. API writes are atomic and
+  `schema_ttl`, `max_tool_pages`, `max_upload`, `upload_ttl` set `restart_required`. API writes are atomic and
   preserve `${ENV}` placeholders; the watcher polls every 500 ms by content hash.
 - Upload staging lives in the platform cache dir, not in config. `upload.mode` is required when
   `upload` is present and is one of `http_upload`, `inline_base64`, `inline_text`, `local_path`;

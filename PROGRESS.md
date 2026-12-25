@@ -34,6 +34,7 @@ Updated: 2026-12-24
 - 审计修复（第三批）：并发连接失败等待者遵守 backoff、SSE 不受 120s 总超时截断、`Gateway::list_tools` 直接调用也受 256 KiB 限制、GUI worker 请求超时缩短并跳过过期更新、拒绝通配符或与 `/upload/<server>` 冲突的 `path`；每项含测试
 - 依赖精简：新增 `crates/gateway-common`（共享 DTO、平台路径、原子替换 helper）；`gateway-core` 不再依赖 `gateway-api`/`ureq`，`gateway-api` 保持 re-export 兼容
 - stdio stderr：单行上限 4096 字节，超长行截断并追加标记，继续消费后续行；含长行/非 UTF-8 测试
+- `list_tools` 分页：翻页直到无 cursor，重复 cursor 报协议错误；新增顶层配置 `max_tool_pages`（默认 100，0 回退默认）；含配置单元测试与功能测试（跨页合并、cursor 循环、页数上限）
 - 跨平台路径（阶段 2）：`gateway-api::paths` 统一平台配置/缓存目录（Linux XDG、macOS Application Support/Caches、Windows AppData/LocalAppData），网关默认配置路径与上传缓存接入；含三平台单元测试和默认配置路径功能测试
 - GUI 管理页面（阶段 3）：`gateway-gui` 加入 Wayland 支持；实现跨平台连接设置（平台 `gui.json`，Unix 0600，env 覆盖）、Status / Upstreams / Config 三个页面、上游 CRUD + Probe、原始配置编辑保存、Reset/Reload、SSE 事件自动刷新；单元测试 + `gateway_api::Client` 端到端功能测试
 - 文档更新：`README.md`、`AGENTS.md`、`docs/00_basic_design.md`、`docs/02_management_api.md`、`docs/03_platform_tls.md`、`docs/04_platform_deployment.md`、`skills/mcp-upload/`

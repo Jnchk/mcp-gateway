@@ -13,6 +13,7 @@ const DEFAULT_IDLE: Duration = Duration::from_secs(60);
 const DEFAULT_CONNECT: Duration = Duration::from_secs(10);
 const DEFAULT_CALL: Duration = Duration::from_secs(120);
 const DEFAULT_SCHEMA_TTL: Duration = Duration::from_secs(300);
+pub const DEFAULT_MAX_TOOL_PAGES: usize = 100;
 const DEFAULT_UPLOAD_TTL: Duration = Duration::from_secs(900);
 const DEFAULT_UPLOAD_REQUIRES_ANY: [&str; 2] = ["create_issue", "update_issue"];
 
@@ -110,6 +111,8 @@ pub struct Config {
     pub call_timeout: Duration,
     #[serde(default = "default_schema_ttl", deserialize_with = "de_duration")]
     pub schema_ttl: Duration,
+    #[serde(default = "default_max_tool_pages")]
+    pub max_tool_pages: usize,
     #[serde(default)]
     pub max_upload: i64,
     #[serde(default = "default_upload_ttl", deserialize_with = "de_duration")]
@@ -197,6 +200,9 @@ impl Config {
         }
         if self.schema_ttl.is_zero() {
             self.schema_ttl = DEFAULT_SCHEMA_TTL;
+        }
+        if self.max_tool_pages == 0 {
+            self.max_tool_pages = DEFAULT_MAX_TOOL_PAGES;
         }
         if self.upload_ttl.is_zero() {
             self.upload_ttl = DEFAULT_UPLOAD_TTL;
@@ -393,6 +399,9 @@ fn default_call() -> Duration {
 fn default_schema_ttl() -> Duration {
     DEFAULT_SCHEMA_TTL
 }
+fn default_max_tool_pages() -> usize {
+    DEFAULT_MAX_TOOL_PAGES
+}
 fn default_upload_ttl() -> Duration {
     DEFAULT_UPLOAD_TTL
 }
@@ -470,6 +479,21 @@ mod tests {
         assert_eq!(cfg.connect_timeout, Duration::from_secs(10));
         assert_eq!(cfg.call_timeout, Duration::from_secs(120));
         assert_eq!(cfg.schema_ttl, Duration::from_secs(300));
+        assert_eq!(cfg.max_tool_pages, 100);
+    }
+
+    #[test]
+    fn max_tool_pages_setting() {
+        let body = r#"{
+          "max_tool_pages": 250,
+          "servers": {"a": {"transport": "http", "url": "http://h"}}
+        }"#;
+        assert_eq!(parse(body.as_bytes()).unwrap().max_tool_pages, 250);
+        let body = r#"{
+          "max_tool_pages": 0,
+          "servers": {"a": {"transport": "http", "url": "http://h"}}
+        }"#;
+        assert_eq!(parse(body.as_bytes()).unwrap().max_tool_pages, 100);
     }
 
     #[test]

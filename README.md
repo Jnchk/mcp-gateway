@@ -90,6 +90,7 @@ overrides it. `${VAR}` is expanded from the environment; an unset variable is a 
 | `connect_timeout` | per-connect deadline (default `10s`) |
 | `call_timeout` | per-tool-call deadline (default `120s`) |
 | `schema_ttl` | tool-catalog cache lifetime (default `5m`) |
+| `max_tool_pages` | max pages followed while listing one upstream's tools (default `100`; `0` falls back to default) |
 | `max_upload` | cap for `POST /upload/<server>` in bytes (default 25 MiB) |
 | `upload_ttl` | gateway staging lifetime for uploaded files (default `15m`) |
 | `servers.<name>` | `http` (`url`, `headers`) or `stdio` (`command`, `env`, `cwd`); optional per-upstream `idle_timeout`; optional explicit `upload` policy (`mode`, `url`); optional `upload_requires_any` |

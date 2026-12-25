@@ -111,6 +111,8 @@ upstream stays `unknown` until something calls it.
   This is the only place an upstream's 2.4 KB schema is paid, and only when that server is used.
 - The index is cached per upstream for `schema_ttl` (default 5m); the cache expires after the TTL
   (list_changed notifications are not subscribed to).
+- Pagination follows `nextCursor` until exhausted, with `max_tool_pages` (default 100) as a safety
+  cap; a repeated cursor is treated as an upstream protocol error.
 
 ### `call_tool`
 
@@ -188,6 +190,7 @@ environment so keys can stay out of the file.
   "connect_timeout": "10s",
   "call_timeout": "120s",
   "schema_ttl": "5m",
+  "max_tool_pages": 100,
   "servers": {
     "redmine": {
       "transport": "http",

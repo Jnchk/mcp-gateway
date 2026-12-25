@@ -19,7 +19,7 @@ const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// The slice of a connected upstream session the registry owns.
 #[async_trait]
 pub trait Session: Send + Sync {
-    async fn list_tools(&self) -> Result<Vec<Tool>, String>;
+    async fn list_tools(&self, max_pages: usize) -> Result<Vec<Tool>, String>;
     async fn call_tool(
         &self,
         name: &str,
@@ -55,6 +55,7 @@ pub struct RegistryOptions {
     pub connect_timeout: Duration,
     pub call_timeout: Duration,
     pub schema_ttl: Duration,
+    pub max_tool_pages: usize,
     pub sweep_interval: Duration,
     pub dialer: Dialer,
     pub now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
@@ -67,6 +68,7 @@ impl RegistryOptions {
             connect_timeout: Duration::from_secs(10),
             call_timeout: Duration::from_secs(120),
             schema_ttl: Duration::from_secs(300),
+            max_tool_pages: crate::config::DEFAULT_MAX_TOOL_PAGES,
             sweep_interval: Duration::from_secs(5),
             dialer,
             now: Arc::new(SystemTime::now),
@@ -79,6 +81,7 @@ impl RegistryOptions {
             connect_timeout: cfg.connect_timeout,
             call_timeout: cfg.call_timeout,
             schema_ttl: cfg.schema_ttl,
+            max_tool_pages: cfg.max_tool_pages,
             sweep_interval: Duration::from_secs(5),
             dialer,
             now: Arc::new(SystemTime::now),
@@ -400,8 +403,9 @@ impl Registry {
 
     async fn fetch_tools(&self, name: &str) -> Result<Vec<Tool>, RegistryError> {
         let timeout = self.opts.call_timeout;
+        let max_pages = self.opts.max_tool_pages;
         self.with_session(name, move |session| async move {
-            match tokio::time::timeout(timeout, session.list_tools()).await {
+            match tokio::time::timeout(timeout, session.list_tools(max_pages)).await {
                 Ok(result) => result,
                 Err(_) => Err("list_tools timeout".to_string()),
             }
@@ -709,7 +713,7 @@ mod tests {
 
     #[async_trait]
     impl Session for FakeSession {
-        async fn list_tools(&self) -> Result<Vec<Tool>, String> {
+        async fn list_tools(&self, _max_pages: usize) -> Result<Vec<Tool>, String> {
             Ok(vec![])
         }
 

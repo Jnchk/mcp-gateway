@@ -40,7 +40,7 @@ Source of truth: `config.json`. It keeps `${ENV}` placeholders; secrets are expa
 - `config_rev` starts at `1` for the startup config and increments on every accepted change
   (watcher, API write, or manual reload).
 - Only `servers` is hot-reloadable. Changes to `listen`, `path`, `token`, `management`, timeouts
-  (`idle_timeout`, `connect_timeout`, `call_timeout`), `schema_ttl`, `max_upload`, or `upload_ttl`
+  (`idle_timeout`, `connect_timeout`, `call_timeout`), `schema_ttl`, `max_tool_pages`, `max_upload`, or `upload_ttl`
   set `restart_required: true`; the running process keeps its startup values until restarted.
 - Upstream diff: unchanged entries keep sessions and tool caches; added entries start `unknown`;
   changed entries are retired (old session closes when in-flight calls finish); removed entries

@@ -71,11 +71,16 @@ impl ServerHandler for FakeUpstream {
     }
 }
 
-async fn start_fake_upstream() -> Result<(String, CancellationToken, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
+async fn start_http_upstream<S>(
+    upstream: S,
+) -> Result<(String, CancellationToken, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>>
+where
+    S: ServerHandler + Clone + Send + Sync + 'static,
+{
     let ct = CancellationToken::new();
-    let service: StreamableHttpService<FakeUpstream, LocalSessionManager> =
+    let service: StreamableHttpService<S, LocalSessionManager> =
         StreamableHttpService::new(
-            || Ok(FakeUpstream),
+            move || Ok(upstream.clone()),
             Default::default(),
             StreamableHttpServerConfig::default()
                 .with_json_response(true)
@@ -91,6 +96,75 @@ async fn start_fake_upstream() -> Result<(String, CancellationToken, tokio::task
             .await;
     });
     Ok((format!("http://{addr}/mcp"), ct, handle))
+}
+
+async fn start_fake_upstream() -> Result<(String, CancellationToken, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
+    start_http_upstream(FakeUpstream).await
+}
+
+#[derive(Clone, Copy)]
+enum PaginationMode {
+    TwoPages,
+    CursorLoop,
+}
+
+#[derive(Clone)]
+struct PagedUpstream {
+    mode: PaginationMode,
+}
+
+fn paged_tool(name: &str) -> Tool {
+    Tool::new(
+        name.to_string(),
+        "Paged test tool",
+        json!({"type": "object", "properties": {}})
+            .as_object()
+            .unwrap()
+            .clone(),
+    )
+}
+
+impl ServerHandler for PagedUpstream {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("paged-upstream", "0.1"))
+    }
+
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let cursor = request.and_then(|p| p.cursor);
+        let (tools, next) = match (self.mode, cursor.as_deref()) {
+            (PaginationMode::TwoPages, None) => {
+                (vec![paged_tool("page1")], Some("cursor-1".to_string()))
+            }
+            (PaginationMode::TwoPages, Some("cursor-1")) => {
+                (vec![paged_tool("page2")], None)
+            }
+            (PaginationMode::TwoPages, Some(_)) => (vec![], None),
+            (PaginationMode::CursorLoop, None) => {
+                (vec![paged_tool("page1")], Some("loop".to_string()))
+            }
+            (PaginationMode::CursorLoop, Some(_)) => {
+                (vec![paged_tool("page2")], Some("loop".to_string()))
+            }
+        };
+        let mut result = ListToolsResult::with_all_items(tools);
+        result.next_cursor = next;
+        Ok(result)
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let args = request.arguments.unwrap_or_default();
+        let text = serde_json::to_string(&args).unwrap_or_default();
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into())
+    }
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -180,6 +254,143 @@ async fn assert_gateway_tools(client: &rmcp::service::RunningService<rmcp::RoleC
         .await?;
     let text = res.content[0].as_text().expect("text content");
     assert!(text.text.contains("fake | http | up"), "list_servers: {}", text.text);
+    Ok(())
+}
+
+async fn spawn_gateway(
+    dir: &std::path::Path,
+    cfg: Value,
+) -> Result<
+    (
+        tokio::process::Child,
+        std::net::SocketAddr,
+        std::net::SocketAddr,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let cfg_path = dir.join("config.json");
+    std::fs::write(&cfg_path, serde_json::to_vec_pretty(&cfg)?)?;
+    let business_addr: std::net::SocketAddr = cfg["listen"][0]
+        .as_str()
+        .ok_or("missing listen")?
+        .parse()?;
+    let mgmt_addr: std::net::SocketAddr = cfg["management"]["listen"][0]
+        .as_str()
+        .ok_or("missing management listen")?
+        .parse()?;
+    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_mcp-gateway"))
+        .arg("--config")
+        .arg(&cfg_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()?;
+    wait_port(business_addr).await?;
+    wait_port(mgmt_addr).await?;
+    Ok((child, business_addr, mgmt_addr))
+}
+
+#[tokio::test]
+async fn list_tools_follows_pagination_and_detects_cursor_loops() -> Result<(), Box<dyn std::error::Error>> {
+    gateway_core::install_crypto_provider();
+    let (paged_url, paged_ct, paged_handle) =
+        start_http_upstream(PagedUpstream { mode: PaginationMode::TwoPages }).await?;
+    let (loop_url, loop_ct, loop_handle) =
+        start_http_upstream(PagedUpstream { mode: PaginationMode::CursorLoop }).await?;
+    let dir = temp_dir("pagination");
+    let business_port = free_port();
+    let mgmt_port = free_port();
+    let cfg = json!({
+        "listen": [format!("127.0.0.1:{business_port}")],
+        "path": "/mcp",
+        "token": "mcp-secret",
+        "max_tool_pages": 100,
+        "management": {
+            "listen": [format!("127.0.0.1:{mgmt_port}")],
+            "token": "admin-secret"
+        },
+        "servers": {
+            "paged": {"transport": "http", "url": paged_url},
+            "loop": {"transport": "http", "url": loop_url}
+        }
+    });
+    let (mut child, _business, mgmt_addr) = spawn_gateway(&dir, cfg).await?;
+    let http = reqwest::Client::builder().no_proxy().build()?;
+    let api = format!("http://{mgmt_addr}/api/v1");
+
+    let probe = http
+        .post(format!("{api}/upstreams/paged/probe"))
+        .header("Authorization", "Bearer admin-secret")
+        .send()
+        .await?;
+    assert_eq!(probe.status(), 200);
+    let body: Value = probe.json().await?;
+    assert_eq!(body["tools"], 2);
+
+    let loop_resp = http
+        .post(format!("{api}/upstreams/loop/probe"))
+        .header("Authorization", "Bearer admin-secret")
+        .send()
+        .await?;
+    assert_eq!(loop_resp.status(), 502);
+    let body: Value = loop_resp.json().await?;
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("repeated tool-list cursor"),
+        "body: {body}"
+    );
+
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    paged_ct.cancel();
+    loop_ct.cancel();
+    let _ = paged_handle.await;
+    let _ = loop_handle.await;
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_tools_respects_max_tool_pages() -> Result<(), Box<dyn std::error::Error>> {
+    gateway_core::install_crypto_provider();
+    let (paged_url, paged_ct, paged_handle) =
+        start_http_upstream(PagedUpstream { mode: PaginationMode::TwoPages }).await?;
+    let dir = temp_dir("max-tool-pages");
+    let business_port = free_port();
+    let mgmt_port = free_port();
+    let cfg = json!({
+        "listen": [format!("127.0.0.1:{business_port}")],
+        "path": "/mcp",
+        "token": "mcp-secret",
+        "max_tool_pages": 1,
+        "management": {
+            "listen": [format!("127.0.0.1:{mgmt_port}")],
+            "token": "admin-secret"
+        },
+        "servers": {
+            "paged": {"transport": "http", "url": paged_url}
+        }
+    });
+    let (mut child, _business, mgmt_addr) = spawn_gateway(&dir, cfg).await?;
+    let http = reqwest::Client::builder().no_proxy().build()?;
+    let api = format!("http://{mgmt_addr}/api/v1");
+    let resp = http
+        .post(format!("{api}/upstreams/paged/probe"))
+        .header("Authorization", "Bearer admin-secret")
+        .send()
+        .await?;
+    assert_eq!(resp.status(), 502);
+    let body: Value = resp.json().await?;
+    let err = body["error"].as_str().unwrap_or("");
+    assert!(err.contains("max_tool_pages=1"), "body: {body}");
+
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    paged_ct.cancel();
+    let _ = paged_handle.await;
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 

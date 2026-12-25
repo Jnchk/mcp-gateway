@@ -6,6 +6,7 @@
   "connect_timeout": "10s",
   "call_timeout": "120s",
   "schema_ttl": "5m",
+  "max_tool_pages": 100,
   "upload_ttl": "15m",
   "management": {
     "listen": ["127.0.0.1:8931"],

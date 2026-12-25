@@ -1,6 +1,6 @@
 //! rmcp-backed upstream sessions and the default dialer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::Arc;
 
@@ -27,10 +27,12 @@ struct RmcpSession {
 
 #[async_trait]
 impl Session for RmcpSession {
-    async fn list_tools(&self) -> Result<Vec<Tool>, String> {
+    async fn list_tools(&self, max_pages: usize) -> Result<Vec<Tool>, String> {
+        let max_pages = max_pages.max(1);
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
-        for _ in 0..20 {
+        let mut seen_cursors = HashSet::new();
+        for _ in 0..max_pages {
             let params = cursor
                 .as_ref()
                 .map(|c| PaginatedRequestParams::default().with_cursor(Some(c.clone())));
@@ -41,11 +43,20 @@ impl Session for RmcpSession {
                 .map_err(|e| e.to_string())?;
             tools.extend(page.tools);
             match page.next_cursor {
-                Some(next) if !next.is_empty() => cursor = Some(next),
+                Some(next) if !next.is_empty() => {
+                    if !seen_cursors.insert(next.clone()) {
+                        return Err(format!(
+                            "upstream returned a repeated tool-list cursor {next:?}"
+                        ));
+                    }
+                    cursor = Some(next);
+                }
                 _ => return Ok(tools),
             }
         }
-        Ok(tools)
+        Err(format!(
+            "upstream tool list exceeded max_tool_pages={max_pages}; raise max_tool_pages if the upstream really has this many pages"
+        ))
     }
 
     async fn call_tool(

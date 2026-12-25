@@ -110,6 +110,7 @@ Rejected / superseded alternatives:
   env overrides). Per-OS keychain storage for the admin token is still future hardening.
 - Packaging not started: Windows installer, macOS `.app`, Linux binary/desktop entry.
 - `gateway-api` uses `ureq`; management API is local loopback HTTP, so TLS there is not required.
+  `gateway-core` only depends on `gateway-common`, not the HTTP client crate.
 
 ### Skills
 - `skills/mcp-upload` client config path follows platform config dirs (Linux XDG/`~/.config`,

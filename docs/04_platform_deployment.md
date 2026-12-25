@@ -74,6 +74,23 @@ powershell -ExecutionPolicy Bypass -File "$env:APPDATA\mcp-gateway\install-task.
 logs go to `%LOCALAPPDATA%\mcp-gateway\gateway.log`. The scheduled task runs at user logon with
 restart-on-failure settings.
 
+## Cross-compiling Windows binaries from Linux
+
+On Debian/Ubuntu, install the MinGW-w64 GNU toolchain and Rust Windows GNU target, then build both
+binaries (the Windows GUI uses the Windows subsystem in release builds, so it opens no console):
+
+```bash
+sudo apt-get install -y gcc-mingw-w64-x86-64
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu -p mcp-gateway
+cargo build --release --target x86_64-pc-windows-gnu -p gateway-gui
+# artifacts:
+#   target/x86_64-pc-windows-gnu/release/mcp-gateway.exe
+#   target/x86_64-pc-windows-gnu/release/gateway-gui.exe
+```
+
+The resulting PE binaries link only Windows system DLLs (no MinGW runtime DLLs need to be copied).
+
 ## GUI and skill client
 
 Build the cross-platform GUI with `cargo build --release -p gateway-gui`; it uses X11 + Wayland

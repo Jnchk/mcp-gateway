@@ -368,10 +368,13 @@ async fn main() -> ExitCode {
         }
     };
     let store = Arc::new(upload::Store::new(upload_dir, cfg.upload_ttl));
-    let uploads = Arc::new(upload::UploadResolver::new(
-        Arc::clone(&store),
-        Arc::clone(&reg),
-    ));
+    let uploads = match upload::UploadResolver::new(Arc::clone(&store), Arc::clone(&reg)) {
+        Ok(uploads) => Arc::new(uploads),
+        Err(err) => {
+            eprintln!("upload client: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let manager = Arc::new(ConfigManager::new(
         path.clone(),
         cfg.clone(),

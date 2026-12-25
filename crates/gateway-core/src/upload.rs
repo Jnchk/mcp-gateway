@@ -353,20 +353,35 @@ pub struct UploadResolver {
 }
 
 impl UploadResolver {
-    pub fn new(store: Arc<Store>, registry: Arc<Registry>) -> Self {
+    pub fn new(store: Arc<Store>, registry: Arc<Registry>) -> Result<Self, String> {
         crate::install_crypto_provider();
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
+            .timeout(registry.call_timeout())
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-        Self {
+            .map_err(|err| format!("build upload HTTP client: {err}"))?;
+        Ok(Self {
             store,
             registry,
             client,
-        }
+        })
     }
 
     pub async fn resolve_arguments(
+        &self,
+        server: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Map<String, Value>, String> {
+        let timeout = self.registry.call_timeout();
+        match tokio::time::timeout(timeout, self.resolve_arguments_inner(server, args)).await {
+            Ok(result) => result,
+            Err(_) => Err(format!(
+                "upload resolution timed out after {} ms",
+                timeout.as_millis()
+            )),
+        }
+    }
+
+    async fn resolve_arguments_inner(
         &self,
         server: &str,
         args: &Map<String, Value>,
@@ -497,10 +512,13 @@ impl UploadResolver {
         for (key, value) in &upstream.headers {
             request = request.header(key, value);
         }
-        let mut response = request
-            .send()
-            .await
-            .map_err(|err| format!("upstream {server:?} upload: {err}"))?;
+        let mut response = request.send().await.map_err(|err| {
+            if err.is_timeout() {
+                format!("upstream {server:?} upload timed out")
+            } else {
+                format!("upstream {server:?} upload: {err}")
+            }
+        })?;
         let status = response.status();
         let mut body = Vec::new();
         while let Some(chunk) = response
@@ -674,6 +692,18 @@ mod tests {
         Arc::new(Registry::new(&cfg, RegistryOptions::new(dialer)))
     }
 
+    fn registry_with_timeout(upstream: Upstream, call_timeout: Duration) -> Arc<Registry> {
+        let mut cfg: Config = serde_json::from_str(r#"{"servers":{}}"#).unwrap();
+        cfg.servers.insert("up".into(), upstream);
+        let dialer: Dialer = Arc::new(|_name: &str, _cfg: &Upstream| {
+            let fut = async { Err("unused".to_string()) };
+            Box::pin(fut) as DialFuture
+        });
+        let mut opts = RegistryOptions::new(dialer);
+        opts.call_timeout = call_timeout;
+        Arc::new(Registry::new(&cfg, opts))
+    }
+
     fn upstream_with(policy: UploadPolicy) -> Upstream {
         Upstream {
             transport: "stdio".into(),
@@ -782,7 +812,7 @@ mod tests {
                 mode: mode.into(),
                 url: String::new(),
             }));
-            let resolver = UploadResolver::new(Arc::clone(&store), reg);
+            let resolver = UploadResolver::new(Arc::clone(&store), reg).unwrap();
             let args = json!({
                 "file": {PLACEHOLDER_KEY: staged.id},
                 "copy": staged.id,
@@ -802,7 +832,7 @@ mod tests {
             mode: "local_path".into(),
             url: String::new(),
         }));
-        let resolver = UploadResolver::new(Arc::clone(&store), reg);
+        let resolver = UploadResolver::new(Arc::clone(&store), reg).unwrap();
         let resolved = resolver
             .resolve_arguments(
                 "up",
@@ -820,7 +850,7 @@ mod tests {
             mode: "inline_base64".into(),
             url: String::new(),
         }));
-        let resolver = UploadResolver::new(Arc::clone(&store), mismatch);
+        let resolver = UploadResolver::new(Arc::clone(&store), mismatch).unwrap();
         assert!(resolver
             .resolve_arguments(
                 "up",
@@ -893,7 +923,7 @@ mod tests {
         up.headers
             .insert("Authorization".into(), "Bearer upstream-token".into());
         let reg = registry_with(up);
-        let resolver = UploadResolver::new(Arc::clone(&store), reg);
+        let resolver = UploadResolver::new(Arc::clone(&store), reg).unwrap();
         assert!(seen.0.lock().unwrap().is_empty());
 
         let resolved = resolver
@@ -916,6 +946,47 @@ mod tests {
             assert_eq!(ctype, "application/octet-stream");
             assert_eq!(body, b"pdf-bytes");
         }
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn http_upload_is_bounded_by_call_timeout() {
+        async fn slow() -> Json<Value> {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            Json(json!({"id": "late"}))
+        }
+
+        let app = Router::new().route("/upload", post(slow));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clock = TestClock::new();
+        let store = test_store("timeout", &clock);
+        let staged = store
+            .save_body("slow.txt", Body::from("slow"), 100)
+            .await
+            .unwrap();
+        let up = upstream_with(UploadPolicy {
+            mode: "http_upload".into(),
+            url: format!("http://{addr}/upload"),
+        });
+        let reg = registry_with_timeout(up, Duration::from_millis(200));
+        let resolver = UploadResolver::new(Arc::clone(&store), reg).unwrap();
+        let start = std::time::Instant::now();
+        let err = resolver
+            .resolve_arguments(
+                "up",
+                json!({"file": {PLACEHOLDER_KEY: staged.id}})
+                    .as_object()
+                    .unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_lowercase().contains("timed out"), "err: {err}");
+        assert!(start.elapsed() < Duration::from_secs(1));
         handle.abort();
     }
 

@@ -225,6 +225,10 @@ impl Registry {
             .map(|e| e.cfg.clone())
     }
 
+    pub fn call_timeout(&self) -> Duration {
+        self.opts.call_timeout
+    }
+
     pub fn allowed(&self, name: &str, tool: &str) -> bool {
         let Some(entry) = self.servers.read().unwrap().get(name).cloned() else {
             return false;

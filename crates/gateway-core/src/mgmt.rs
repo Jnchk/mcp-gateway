@@ -157,9 +157,9 @@ impl ConfigManager {
     }
 
     fn check_file(&self) {
+        let _guard = self.reload_lock.lock().unwrap();
         match std::fs::read(&self.path) {
             Ok(data) => {
-                let _guard = self.reload_lock.lock().unwrap();
                 {
                     let st = self.state.lock().unwrap();
                     if st.last_seen == data {
@@ -168,13 +168,12 @@ impl ConfigManager {
                 }
                 let _ = self.apply_bytes_locked(data);
             }
-            Err(err) => self.note_read_error(err),
+            Err(err) => self.note_read_error_locked(err),
         }
     }
 
-    fn note_read_error(&self, err: std::io::Error) {
+    fn note_read_error_locked(&self, err: std::io::Error) {
         let msg = format!("read config: {err}");
-        let _guard = self.reload_lock.lock().unwrap();
         let changed = {
             let mut st = self.state.lock().unwrap();
             if st.reload_err.as_deref() == Some(msg.as_str()) {
@@ -200,15 +199,15 @@ impl ConfigManager {
 
     /// Re-read the file immediately. Keeps the old config on parse failure.
     pub fn reload(&self) -> Result<ApiState, String> {
+        let _guard = self.reload_lock.lock().unwrap();
         let data = match std::fs::read(&self.path) {
             Ok(data) => data,
             Err(err) => {
                 let msg = format!("read config: {err}");
-                self.note_read_error(err);
+                self.note_read_error_locked(err);
                 return Err(msg);
             }
         };
-        let _guard = self.reload_lock.lock().unwrap();
         {
             let st = self.state.lock().unwrap();
             if st.raw == data && st.reload_err.is_none() {
@@ -940,6 +939,24 @@ mod tests {
         let st = mgr.replace_config(raw2.as_bytes(), Some(3)).unwrap();
         assert_eq!(st.config_rev, 4);
         assert!(st.restart_required);
+    }
+
+    #[test]
+    fn reload_reads_file_only_after_acquiring_lock() {
+        let raw_a = minimal_raw("token-a");
+        let (mgr, path) = new_manager("reload-lock", &raw_a);
+        let guard = mgr.reload_lock.lock().unwrap();
+        let mgr2 = Arc::clone(&mgr);
+        let handle = std::thread::spawn(move || mgr2.reload());
+        ::std::thread::sleep(Duration::from_millis(100));
+        let raw_b = minimal_raw("token-b");
+        std::fs::write(&path, &raw_b).unwrap();
+        drop(guard);
+        let state = handle.join().unwrap().unwrap();
+        assert_eq!(state.config_rev, 2);
+        let (saved, _) = mgr.raw_config();
+        assert_eq!(String::from_utf8(saved).unwrap(), raw_b);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[tokio::test]

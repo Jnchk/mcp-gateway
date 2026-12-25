@@ -447,6 +447,7 @@ impl Registry {
 
         let _connect_guard = entry.connect_lock.lock().await;
         {
+            let now = self.now();
             let mut st = entry.state.lock().unwrap();
             if st.retired {
                 return Err(RegistryError::Changed {
@@ -813,6 +814,32 @@ mod tests {
         *clock.lock().unwrap() += Duration::from_secs(6);
         assert!(reg.with_session("up", |_s| ok_op()).await.is_err());
         assert_eq!(dials.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn acquire_uses_fresh_timestamp_after_waiting_for_connect_lock() {
+        let dialer: Dialer = Arc::new(|_name, _cfg| {
+            Box::pin(async { Err("unused".to_string()) })
+        });
+        let clock = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH));
+        let clk = Arc::clone(&clock);
+        let mut opts = RegistryOptions::new(dialer);
+        opts.now = Arc::new(move || *clk.lock().unwrap());
+        let reg = Arc::new(Registry::new(
+            &cfg_with(&[("up", http("http://h"))]),
+            opts,
+        ));
+        let entry = reg.lookup("up").unwrap();
+        let guard = entry.connect_lock.lock().await;
+        let reg2 = Arc::clone(&reg);
+        let handle = tokio::spawn(async move { reg2.acquire("up").await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        *clock.lock().unwrap() += Duration::from_secs(10);
+        entry.state.lock().unwrap().session = Some(FakeSession::new() as Arc<dyn Session>);
+        drop(guard);
+        let _ = handle.await.unwrap().unwrap();
+        let used = entry.state.lock().unwrap().last_used;
+        assert_eq!(used, SystemTime::UNIX_EPOCH + Duration::from_secs(10));
     }
 
     #[tokio::test]

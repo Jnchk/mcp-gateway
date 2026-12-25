@@ -424,24 +424,8 @@ impl Registry {
                 st.last_used = now;
                 return Ok((Arc::clone(&entry), session));
             }
-            if let Some(until) = st.backoff_until {
-                if now < until {
-                    let reason = st
-                        .last_err
-                        .clone()
-                        .unwrap_or_else(|| "no connection".to_string());
-                    let wait = until
-                        .duration_since(now)
-                        .unwrap_or_default()
-                        .as_secs_f64()
-                        .round()
-                        .max(1.0) as u64;
-                    return Err(RegistryError::Unavailable {
-                        name: entry.name.clone(),
-                        reason,
-                        wait,
-                    });
-                }
+            if let Some(err) = backoff_unavailable(&entry, &st, now) {
+                return Err(err);
             }
         }
 
@@ -458,6 +442,9 @@ impl Registry {
                 st.inflight += 1;
                 st.last_used = now;
                 return Ok((Arc::clone(&entry), session));
+            }
+            if let Some(err) = backoff_unavailable(&entry, &st, now) {
+                return Err(err);
             }
         }
 
@@ -654,6 +641,32 @@ impl Registry {
     }
 }
 
+fn backoff_unavailable(
+    entry: &Entry,
+    st: &EntryState,
+    now: SystemTime,
+) -> Option<RegistryError> {
+    let until = st.backoff_until?;
+    if now >= until {
+        return None;
+    }
+    let reason = st
+        .last_err
+        .clone()
+        .unwrap_or_else(|| "no connection".to_string());
+    let wait = until
+        .duration_since(now)
+        .unwrap_or_default()
+        .as_secs_f64()
+        .round()
+        .max(1.0) as u64;
+    Some(RegistryError::Unavailable {
+        name: entry.name.clone(),
+        reason,
+        wait,
+    })
+}
+
 fn record_failure(st: &mut EntryState, message: String, now: SystemTime) {
     st.last_err = Some(message);
     st.last_err_at = Some(now);
@@ -814,6 +827,36 @@ mod tests {
         *clock.lock().unwrap() += Duration::from_secs(6);
         assert!(reg.with_session("up", |_s| ok_op()).await.is_err());
         assert_eq!(dials.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn concurrent_failed_connect_does_not_bypass_backoff() {
+        let dials = Arc::new(AtomicUsize::new(0));
+        let dials2 = Arc::clone(&dials);
+        let dialer: Dialer = Arc::new(move |_name, _cfg| {
+            dials2.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Err("connection refused".to_string())
+            })
+        });
+        let reg = Arc::new(Registry::new(
+            &cfg_with(&[("up", http("http://h"))]),
+            RegistryOptions::new(dialer),
+        ));
+        let first = {
+            let reg = Arc::clone(&reg);
+            tokio::spawn(async move { reg.with_session("up", |_s| ok_op()).await })
+        };
+        yield_until(|| dials.load(Ordering::SeqCst) == 1).await;
+        let second = {
+            let reg = Arc::clone(&reg);
+            tokio::spawn(async move { reg.with_session("up", |_s| ok_op()).await })
+        };
+        let second = second.await.unwrap();
+        let _ = first.await.unwrap();
+        assert!(matches!(second, Err(RegistryError::Unavailable { .. })), "{second:?}");
+        assert_eq!(dials.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

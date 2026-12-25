@@ -195,18 +195,27 @@ impl Gateway {
                 "tool {tool:?} is not allowed on server {server:?} by the gateway configuration"
             ));
         }
+        let timeout = self.registry.call_timeout();
+        let deadline = tokio::time::Instant::now() + timeout;
         let arguments = match (&self.uploads, arguments) {
-            (Some(uploads), Some(args)) => Some(
-                uploads
-                    .resolve_arguments(server, &args)
-                    .await
-                    .map_err(|err| format!("upload: {err}"))?,
-            ),
+            (Some(uploads), Some(args)) => match tokio::time::timeout_at(
+                deadline,
+                uploads.resolve_arguments(server, &args),
+            )
+            .await
+            {
+                Ok(result) => Some(result.map_err(|err| format!("upload: {err}"))?),
+                Err(_) => return Err("call timeout".to_string()),
+            },
             (_, arguments) => arguments,
         };
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("call timeout".to_string());
+        }
         let result = self
             .registry
-            .call_tool(server, tool, arguments)
+            .call_tool_with_timeout(server, tool, arguments, remaining)
             .await
             .map_err(|err| err.to_string())?;
         Ok(limit_result(tag_result(result, server, tool)))
@@ -473,8 +482,14 @@ mod tests {
     use async_trait::async_trait;
     use rmcp::model::ImageContent;
 
-    use crate::config::{Config, Upstream};
+    use axum::routing::post;
+    use axum::Router;
+    use axum::Json;
+    use std::time::Instant;
+
+    use crate::config::{Config, Upstream, UploadPolicy};
     use crate::registry::{RegistryOptions, Session};
+    use crate::upload::{Store, UploadResolver};
 
     struct FakeState {
         dials: AtomicUsize,
@@ -482,6 +497,7 @@ mod tests {
         calls: Mutex<Vec<(String, Option<JsonObject>)>>,
         tools: Vec<Tool>,
         result: Mutex<CallToolResult>,
+        call_delay: Duration,
     }
 
     struct FakeSession {
@@ -500,6 +516,9 @@ mod tests {
             name: &str,
             arguments: Option<JsonObject>,
         ) -> Result<CallToolResult, String> {
+            if !self.state.call_delay.is_zero() {
+                tokio::time::sleep(self.state.call_delay).await;
+            }
             self.state
                 .calls
                 .lock()
@@ -561,12 +580,23 @@ mod tests {
         up: Upstream,
         tools: Vec<Tool>,
     ) -> (Gateway, Arc<FakeState>) {
+        setup_with_options(result, up, tools, Duration::from_secs(1), Duration::ZERO)
+    }
+
+    fn setup_with_options(
+        result: CallToolResult,
+        up: Upstream,
+        tools: Vec<Tool>,
+        call_timeout: Duration,
+        call_delay: Duration,
+    ) -> (Gateway, Arc<FakeState>) {
         let state = Arc::new(FakeState {
             dials: AtomicUsize::new(0),
             list_calls: AtomicUsize::new(0),
             calls: Mutex::new(Vec::new()),
             tools,
             result: Mutex::new(result),
+            call_delay,
         });
         let state2 = Arc::clone(&state);
         let dialer = Arc::new(move |_name: &str, _cfg: &Upstream| {
@@ -579,7 +609,7 @@ mod tests {
         cfg.servers.insert("red".into(), up);
         let mut opts = RegistryOptions::new(dialer);
         opts.connect_timeout = Duration::from_secs(1);
-        opts.call_timeout = Duration::from_secs(1);
+        opts.call_timeout = call_timeout;
         let reg = Arc::new(Registry::new(&cfg, opts));
         (Gateway::new(reg), state)
     }
@@ -684,6 +714,58 @@ mod tests {
         assert!(first.text.len() <= RESULT_BUDGET);
         let marker = result.content[1].as_text().expect("marker");
         assert!(marker.text.contains("truncated by gateway"));
+    }
+
+    #[tokio::test]
+    async fn call_timeout_is_shared_by_upload_and_upstream_phases() {
+        async fn slow_upload() -> Json<Value> {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            Json(json!({"id": "up-1"}))
+        }
+        let app = Router::new().route("/upload", post(slow_upload));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut up = upstream();
+        up.upload = Some(UploadPolicy {
+            mode: "http_upload".into(),
+            url: format!("http://{addr}/upload"),
+        });
+        let (gw, _) = setup_with_options(
+            ok_result(),
+            up,
+            fixture_tools(),
+            Duration::from_millis(400),
+            Duration::from_millis(300),
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "mcp-gateway-gateway-timeout-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(Store::new(&dir, Duration::from_secs(60)));
+        let staged = store
+            .save_body("a.txt", axum::body::Body::from("data"), 100)
+            .await
+            .unwrap();
+        let resolver = Arc::new(
+            UploadResolver::new(Arc::clone(&store), Arc::clone(gw.registry())).unwrap(),
+        );
+        let gw = gw.with_uploads(resolver);
+        let mut args = JsonObject::new();
+        args.insert(
+            "file".into(),
+            json!({"$gateway_upload": staged.id}),
+        );
+        let started = Instant::now();
+        let err = gw.call_tool("red", "get_issue", Some(args)).await.unwrap_err();
+        assert!(err.to_lowercase().contains("timeout"), "err: {err}");
+        assert!(started.elapsed() < Duration::from_millis(700));
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

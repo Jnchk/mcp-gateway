@@ -348,8 +348,18 @@ impl Registry {
         tool: &str,
         arguments: Option<JsonObject>,
     ) -> Result<CallToolResult, RegistryError> {
+        self.call_tool_with_timeout(name, tool, arguments, self.opts.call_timeout)
+            .await
+    }
+
+    pub async fn call_tool_with_timeout(
+        &self,
+        name: &str,
+        tool: &str,
+        arguments: Option<JsonObject>,
+        timeout: Duration,
+    ) -> Result<CallToolResult, RegistryError> {
         let tool = tool.to_string();
-        let timeout = self.opts.call_timeout;
         self.with_session(name, move |session| async move {
             match tokio::time::timeout(timeout, session.call_tool(&tool, arguments)).await {
                 Ok(result) => result,

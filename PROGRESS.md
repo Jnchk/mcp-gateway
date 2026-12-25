@@ -30,6 +30,7 @@ Updated: 2026-12-24
 - 跨平台收尾（阶段 4）：`mcp-upload` 客户端平台配置目录（Linux/macOS/Windows）+ Python 单元/功能测试；CI 三平台 Rust 矩阵（Ubuntu/macOS/Windows）及 musl 静态构建；`docs/04_platform_deployment.md`、macOS launchd plist、Windows PowerShell 任务脚本
 - Windows 交叉编译：Linux 上使用 `x86_64-pc-windows-gnu` 生成 `mcp-gateway.exe` 与 `gateway-gui.exe`（release GUI 为 Windows GUI subsystem，无控制台窗口），仅依赖 Windows 系统 DLL；文档见 `docs/04_platform_deployment.md`
 - 审计修复（非 GUI）：热加载读锁顺序（避免并发 API 写被旧文件回滚）、失败 upstream 退避后保持 `down`、上传清理不删进行中文件、配置原子替换失败保留旧文件、`list_tools(full)` 256 KiB 上限、上传解析受 `call_timeout` 限制、清理陈旧上传临时文件、stdio 上游 stderr 加 `[server]` 前缀；每项含回归测试
+- 审计修复（第二批）：GUI SSE 可取消轮询（避免重连遗留线程）、GUI/网关共用安全原子替换、上传与上游共享同一 `call_timeout` 截止时间、连接锁等待后刷新时间戳、非 UTF-8 stderr 容错、`mcp-upload` IPv6 `listen` URL、配置写入失败清理临时文件；每项含测试
 - 跨平台路径（阶段 2）：`gateway-api::paths` 统一平台配置/缓存目录（Linux XDG、macOS Application Support/Caches、Windows AppData/LocalAppData），网关默认配置路径与上传缓存接入；含三平台单元测试和默认配置路径功能测试
 - GUI 管理页面（阶段 3）：`gateway-gui` 加入 Wayland 支持；实现跨平台连接设置（平台 `gui.json`，Unix 0600，env 覆盖）、Status / Upstreams / Config 三个页面、上游 CRUD + Probe、原始配置编辑保存、Reset/Reload、SSE 事件自动刷新；单元测试 + `gateway_api::Client` 端到端功能测试
 - 文档更新：`README.md`、`AGENTS.md`、`docs/00_basic_design.md`、`docs/02_management_api.md`、`docs/03_platform_tls.md`、`docs/04_platform_deployment.md`、`skills/mcp-upload/`

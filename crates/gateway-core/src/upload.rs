@@ -34,6 +34,7 @@ const ID_HEX_LEN: usize = 24;
 const CLEANUP_EVERY: Duration = Duration::from_secs(60);
 const DEFAULT_TTL: Duration = Duration::from_secs(15 * 60);
 const ORPHAN_GRACE: Duration = Duration::from_secs(5 * 60);
+const TEMP_GRACE: Duration = Duration::from_secs(60 * 60);
 const MAX_FILENAME_CHARS: usize = 255;
 
 #[derive(Debug, thiserror::Error)]
@@ -169,7 +170,10 @@ impl Store {
             return Err(err.into());
         }
         drop(file);
-        set_private_file(&tmp)?;
+        if let Err(err) = set_private_file(&tmp) {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(err.into());
+        }
         if let Err(err) = tokio::fs::rename(&tmp, &data_path).await {
             let _ = tokio::fs::remove_file(&tmp).await;
             return Err(err.into());
@@ -184,8 +188,13 @@ impl Store {
             size,
             expires_unix_ms,
         };
-        let meta_bytes = serde_json::to_vec(&meta)
-            .map_err(|err| UploadError::Body(err.to_string()))?;
+        let meta_bytes = match serde_json::to_vec(&meta) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                let _ = tokio::fs::remove_file(&data_path).await;
+                return Err(UploadError::Body(err.to_string()));
+            }
+        };
         let meta_tmp = self.dir.join(format!(".meta-{id}.tmp"));
         let meta_path = self.meta_path(&id);
         let result = async {
@@ -262,6 +271,23 @@ impl Store {
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') {
+                if name.starts_with(".upload-") || name.starts_with(".meta-") {
+                    let old_enough = entry
+                        .metadata()
+                        .await
+                        .ok()
+                        .and_then(|meta| meta.modified().ok())
+                        .map(|modified| {
+                            now_time
+                                .duration_since(modified)
+                                .unwrap_or_default()
+                                >= TEMP_GRACE
+                        })
+                        .unwrap_or(false);
+                    if old_enough {
+                        let _ = tokio::fs::remove_file(entry.path()).await;
+                    }
+                }
                 continue;
             }
             if let Some(id) = name.strip_suffix(".json") {
@@ -793,6 +819,23 @@ mod tests {
         store.cleanup().await;
         assert!(fresh.exists(), "fresh orphan must survive cleanup race");
         assert!(!old.exists(), "stale orphan should be removed");
+    }
+
+    #[tokio::test]
+    async fn cleanup_removes_only_stale_upload_temp_files() {
+        let clock = TestClock::new();
+        let store = test_store("temps", &clock);
+        tokio::fs::create_dir_all(store.dir()).await.unwrap();
+        let old_tmp = store.dir().join(".upload-old.tmp");
+        let fresh_tmp = store.dir().join(".meta-fresh.tmp");
+        std::fs::write(&old_tmp, b"old").unwrap();
+        std::fs::write(&fresh_tmp, b"fresh").unwrap();
+        set_mtime(&old_tmp, clock.now() - Duration::from_secs(3601));
+        set_mtime(&fresh_tmp, clock.now());
+
+        store.cleanup().await;
+        assert!(!old_tmp.exists(), "stale temp file should be removed");
+        assert!(fresh_tmp.exists(), "fresh temp file must survive");
     }
 
     #[tokio::test]

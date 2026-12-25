@@ -9,6 +9,7 @@ use gateway_api::{Client, EventPoll};
 fn event_stream_times_out_then_delivers_event_and_closes() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let handle = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut req = [0u8; 1024];
@@ -20,7 +21,9 @@ fn event_stream_times_out_then_delivers_event_and_closes() {
             .unwrap();
         stream.write_all(b": ping\n\n").unwrap();
         stream.flush().unwrap();
-        thread::sleep(Duration::from_millis(120));
+        release_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("main test should release event");
         stream
             .write_all(
                 b"event: config.reloaded\ndata: {\"type\":\"config.reloaded\",\"config_rev\":2}\n\n",
@@ -34,6 +37,7 @@ fn event_stream_times_out_then_delivers_event_and_closes() {
         .events_with_read_timeout(Duration::from_millis(40))
         .unwrap();
     assert!(matches!(events.poll().unwrap(), EventPoll::Timeout));
+    release_tx.send(()).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(2);
     let event = loop {

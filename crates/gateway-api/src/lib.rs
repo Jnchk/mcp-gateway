@@ -2,6 +2,7 @@
 //! Contract: `docs/02_management_api.md`.
 
 mod client;
+pub mod fsutil;
 pub mod paths;
 mod types;
 

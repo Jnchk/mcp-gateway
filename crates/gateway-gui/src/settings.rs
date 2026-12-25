@@ -135,34 +135,31 @@ pub fn save_to(path: &Path, settings: &GuiSettings) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
 
     #[cfg(unix)]
-    {
+    let write_result = (|| -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(true)
             .write(true)
             .mode(0o600)
-            .open(&tmp)
-            .map_err(|err| format!("write {}: {err}", tmp.display()))?;
-        file.write_all(&data)
-            .and_then(|_| file.sync_all())
-            .map_err(|err| format!("write {}: {err}", tmp.display()))?;
-    }
+            .open(&tmp)?;
+        file.write_all(&data)?;
+        file.sync_all()
+    })();
     #[cfg(not(unix))]
-    {
-        let mut file = std::fs::File::create(&tmp)
-            .map_err(|err| format!("write {}: {err}", tmp.display()))?;
-        file.write_all(&data)
-            .and_then(|_| file.sync_all())
-            .map_err(|err| format!("write {}: {err}", tmp.display()))?;
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&data)?;
+        file.sync_all()
+    })();
+    if let Err(err) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("write {}: {err}", tmp.display()));
     }
 
-    if std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::remove_file(path);
-        std::fs::rename(&tmp, path).map_err(|err| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("replace {}: {err}", path.display())
-        })?;
+    if let Err(err) = gateway_api::fsutil::replace_file(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("replace {}: {err}", path.display()));
     }
     Ok(())
 }
@@ -219,6 +216,24 @@ mod tests {
         assert_eq!(resolved.settings.url, "http://127.0.0.1:8931");
         assert_eq!(resolved.settings.token, "env-token");
         assert!(resolved.env_override);
+    }
+
+    #[test]
+    fn save_to_replaces_existing_file() {
+        let path = temp_file("replace");
+        let first = GuiSettings {
+            url: "http://127.0.0.1:8931".into(),
+            token: "old".into(),
+        };
+        let second = GuiSettings {
+            url: "http://127.0.0.1:9999".into(),
+            token: "new".into(),
+        };
+        save_to(&path, &first).unwrap();
+        save_to(&path, &second).unwrap();
+        let resolved = resolve(Some(&path), None, None, None);
+        assert_eq!(resolved.settings, second);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 
     #[test]

@@ -375,6 +375,7 @@ impl ConfigManager {
         let mode = std::fs::metadata(path).map(|m| m.permissions()).ok();
         let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
         let tmp = dir.join(format!(".config-{}-{seq}.tmp", std::process::id()));
+        let _temp_guard = TempGuard::new(tmp.clone());
         {
             let mut file = std::fs::OpenOptions::new()
                 .create_new(true)
@@ -388,10 +389,7 @@ impl ConfigManager {
             std::io::Write::write_all(&mut file, data)?;
             file.sync_all()?;
         }
-        if let Err(err) = gateway_api::fsutil::replace_file(&tmp, path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err);
-        }
+        gateway_api::fsutil::replace_file(&tmp, path)?;
         #[cfg(unix)]
         if let Ok(dir) = std::fs::File::open(dir) {
             let _ = dir.sync_all();
@@ -401,6 +399,22 @@ impl ConfigManager {
 }
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempGuard {
+    path: PathBuf,
+}
+
+impl TempGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+impl Drop for TempGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
 
 #[cfg(unix)]
 fn set_private_mode(path: &Path) -> std::io::Result<()> {
@@ -932,6 +946,19 @@ mod tests {
         let st = mgr.replace_config(raw2.as_bytes(), Some(3)).unwrap();
         assert_eq!(st.config_rev, 4);
         assert!(st.restart_required);
+    }
+
+    #[test]
+    fn temp_guard_removes_file_on_drop() {
+        let path = temp_config("guard", &minimal_raw("t"));
+        let dir = path.parent().unwrap();
+        let tmp = dir.join(".config-test.tmp");
+        std::fs::write(&tmp, b"x").unwrap();
+        {
+            let _guard = TempGuard::new(tmp.clone());
+        }
+        assert!(!tmp.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
